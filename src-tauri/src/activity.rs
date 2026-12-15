@@ -11,7 +11,9 @@ pub fn push(msg: impl Into<String>) {
     let ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let msg = msg.into();
     eprintln!("[alien-panel] {msg}");
-    to_file(ms, &msg);
+    if !cfg!(test) {
+        to_file(ms, &msg); // test runs must not write into the user's real log
+    }
     if let Ok(mut l) = LOG.lock() {
         l.push_back((ms, msg));
         while l.len() > 60 {

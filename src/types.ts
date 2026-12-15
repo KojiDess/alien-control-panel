@@ -94,6 +94,8 @@ export interface LightInfo {
   id: number;
   name: string;
   keyboard: boolean;
+  /** The power button: always a steady color, effects leave it alone */
+  power?: boolean;
 }
 
 export interface DeviceView {

@@ -106,7 +106,7 @@ export function LightingEditor({ devices, value, onChange, settings, manage }: {
           <select className="select" aria-label="Effect" value={effect.kind} onChange={(e) => setEffect({ kind: e.target.value as EffectKind })}>
             {EFFECTS.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
           </select>
-          <span className="secondary" style={{ fontSize: 13 }}>{EFFECT_HINT[effect.kind]}</span>
+          <span className="secondary" style={{ fontSize: 13 }}>{EFFECT_HINT[effect.kind]}{effect.kind !== "static" && all.some((x) => x.light.power) ? ". The power button keeps its own color" : ""}</span>
           {effect.kind !== "static" && (
             <div className="inline" style={{ justifyContent: "space-between", marginTop: 4 }}>
               <span className="secondary" style={{ fontSize: 13 }}>Speed</span>

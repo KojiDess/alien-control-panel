@@ -17,10 +17,10 @@ const hue = (h: number): Rgb => {
 
 export const animated = (s: LightingSetting) => (s.effect?.kind ?? "static") !== "static";
 
-/** Light keys in the order effects travel: keyboard zones first by id, then the rest by id */
+/** Lights that effects animate, in travel order: keyboard zones by id, then the rest by id, never the power button */
 export function lightOrder(devices: DeviceView[]): string[] {
   return devices
-    .flatMap((d) => d.lights.map((l) => ({ k: lightKey(d.key, l.id), kb: l.keyboard, id: l.id })))
+    .flatMap((d) => d.lights.filter((l) => !l.power).map((l) => ({ k: lightKey(d.key, l.id), kb: l.keyboard, id: l.id })))
     .sort((a, b) => Number(!a.kb) - Number(!b.kb) || a.id - b.id)
     .map((x) => x.k);
 }
@@ -31,7 +31,7 @@ export function frameColors(s: LightingSetting, order: string[], t: number): Rec
   const period = PERIOD[s.effect.speed] ?? PERIOD.medium;
   const p = (t % period) / period;
   const wave = (1 + Math.cos(2 * Math.PI * p)) / 2; // 1 → 0 → 1
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = { ...s.colors }; // lights outside the order keep their color
   order.forEach((key, i) => {
     const own = parse(s.colors[key]);
     let c: Rgb | null = null;
@@ -46,6 +46,7 @@ export function frameColors(s: LightingSetting, order: string[], t: number): Rec
       case "wave": c = hue(p - i / Math.max(1, order.length)); break;
     }
     if (c) out[key] = hex(c);
+    else delete out[key];
   });
   return out;
 }

@@ -41,7 +41,8 @@ fn hue(h: f64) -> Rgb {
 }
 
 /// The setting as plain colors at time `t_ms`. `order` lists every light key, keyboard
-/// zones first from left to right, so the wave travels across the keyboard.
+/// zones first from left to right, so the wave travels across the keyboard. Lights not in
+/// `order` (the power button) keep their own color.
 pub fn frame(s: &LightingSetting, order: &[String], t_ms: u64) -> LightingSetting {
     if !animated(s) {
         return s.clone();
@@ -49,7 +50,6 @@ pub fn frame(s: &LightingSetting, order: &[String], t_ms: u64) -> LightingSettin
     let period = s.effect.speed.period_ms();
     let p = (t_ms % period) as f64 / period as f64;
     let mut out = s.clone();
-    out.colors.clear();
     let n = order.len().max(1) as f64;
     for (i, key) in order.iter().enumerate() {
         let own = s.colors.get(key).and_then(|h| parse_hex(h));
@@ -63,9 +63,10 @@ pub fn frame(s: &LightingSetting, order: &[String], t_ms: u64) -> LightingSettin
             EffectKind::Cycle => Some(hue(p)),
             EffectKind::Wave => Some(hue(p - i as f64 / n)),
         };
-        if let Some(c) = c {
-            out.colors.insert(key.clone(), hex(c));
-        }
+        match c {
+            Some(c) => out.colors.insert(key.clone(), hex(c)),
+            None => out.colors.remove(key),
+        };
     }
     out
 }
@@ -140,6 +141,16 @@ mod tests {
         }
         for k in [EffectKind::Cycle, EffectKind::Wave] {
             assert!(frame(&setting(k, &[("a", "#ff0000")], None), &o, 100).colors.contains_key("b"), "{k:?}");
+        }
+    }
+
+    #[test]
+    fn lights_outside_the_order_keep_their_color() {
+        for k in [EffectKind::Breathing, EffectKind::Cycle, EffectKind::Morph, EffectKind::Wave] {
+            let s = setting(k, &[("a", "#ff0000"), ("power", "#00ff00")], None);
+            for t in [0, 400, HALF, 2000] {
+                assert_eq!(frame(&s, &order(&["a"]), t).colors["power"], "#00ff00", "{k:?} at {t}");
+            }
         }
     }
 

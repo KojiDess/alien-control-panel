@@ -48,7 +48,7 @@ const s: Snapshot = {
       lights: [
         { id: 0, name: "Back right", keyboard: false },
         { id: 1, name: "Back left", keyboard: false },
-        { id: 2, name: "Power button", keyboard: false },
+        { id: 2, name: "Power button", keyboard: false, power: true },
         { id: 3, name: "Alien head", keyboard: false },
         { id: 4, name: "Keyboard left", keyboard: true },
         { id: 5, name: "Keyboard center-left", keyboard: true },

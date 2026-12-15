@@ -20,6 +20,8 @@ pub struct LightInfo {
     pub id: u8,
     pub name: String,
     pub keyboard: bool,
+    /// The power button: always a steady color, effects leave it alone.
+    pub power: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,7 +76,7 @@ pub fn light_key(device: &str, id: u8) -> String {
 }
 
 fn named(list: &[(u8, &str, bool)]) -> Vec<LightInfo> {
-    list.iter().map(|&(id, name, keyboard)| LightInfo { id, name: name.into(), keyboard }).collect()
+    list.iter().map(|&(id, name, keyboard)| LightInfo { id, name: name.into(), keyboard, power: false }).collect()
 }
 
 /// Light maps for models we know. `model` is the BIOS product name, e.g. "Alienware m15 R6".
@@ -97,8 +99,8 @@ fn known_map(vid: u16, pid: u16, model: &str) -> Option<Vec<LightInfo>> {
 
 fn generic_map(api: Api) -> Vec<LightInfo> {
     match api {
-        Api::V5 => (0..4).map(|i| LightInfo { id: i, name: format!("Keyboard zone {}", i + 1), keyboard: true }).collect(),
-        Api::V4 | Api::V6 => (0..8).map(|i| LightInfo { id: i, name: format!("Light {}", i + 1), keyboard: false }).collect(),
+        Api::V5 => (0..4).map(|i| LightInfo { id: i, name: format!("Keyboard zone {}", i + 1), keyboard: true, power: false }).collect(),
+        Api::V4 | Api::V6 => (0..8).map(|i| LightInfo { id: i, name: format!("Light {}", i + 1), keyboard: false, power: false }).collect(),
     }
 }
 
@@ -176,12 +178,13 @@ impl Lighting {
         Self { devices, last: None, simulated }
     }
 
-    /// Every light key, keyboard zones first (left to right by id), then the other lights
-    /// by id: the order animated effects travel in.
+    /// The lights effects animate, in the order they travel: keyboard zones first (left to
+    /// right by id), then the other lights by id. The power button is left out: it glitches
+    /// when animated, so it keeps its own color.
     pub fn order(&self, s: &Settings) -> Vec<String> {
         let mut all: Vec<(bool, u8, String)> = Vec::new();
         for d in &self.devices {
-            for l in lights_of(d, s) {
+            for l in lights_of(d, s).into_iter().filter(|l| !l.power) {
                 all.push((!l.keyboard, l.id, light_key(&d.key, l.id)));
             }
         }
@@ -249,14 +252,17 @@ fn lights_of(d: &Device, s: &Settings) -> Vec<LightInfo> {
     if let Some(extra) = s.extra_lights.get(&d.key) {
         for &id in extra {
             if !v.iter().any(|l| l.id == id) {
-                v.push(LightInfo { id, name: format!("Light {}", id + 1), keyboard: false });
+                v.push(LightInfo { id, name: format!("Light {}", id + 1), keyboard: false, power: false });
             }
         }
     }
+    let is_power = |n: &str| n.to_lowercase().contains("power");
     for l in &mut v {
+        l.power = is_power(&l.name); // by the model's map, so renaming it changes nothing
         if let Some(m) = s.light_meta.get(&light_key(&d.key, l.id)) {
             if let Some(n) = m.name.as_ref().filter(|n| !n.trim().is_empty()) {
                 l.name = n.clone();
+                l.power |= is_power(n);
             }
             if let Some(k) = m.keyboard {
                 l.keyboard = k;
@@ -350,6 +356,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn power_button_is_known_by_map_or_by_name() {
+        use crate::settings::LightMeta;
+        let l = Lighting::discover(true, "Alienware m15 R6");
+        let mut s = Settings::default();
+        let name = |n: &str| LightMeta { name: Some(n.into()), keyboard: None };
+        s.light_meta.insert("187c:0550/2".into(), name("Corner"));
+        assert!(!l.order(&s).contains(&"187c:0550/2".to_string()), "renaming it doesn't make it animate");
+        s.light_meta.insert("187c:0550/3".into(), name("My POWER light"));
+        assert!(!l.order(&s).contains(&"187c:0550/3".to_string()), "named by the user on an unmapped model");
+    }
+
+    #[test]
     fn errors_are_logged_once_until_they_change() {
         let mut g = ErrorGate::default();
         assert!(g.report(Some("busy")));
@@ -381,7 +399,7 @@ mod tests {
         let l = Lighting::discover(true, "Alienware m15 R6");
         let o = l.order(&Settings::default());
         let ids: Vec<&str> = o.iter().map(|k| k.rsplit('/').next().unwrap()).collect();
-        assert_eq!(ids, ["4", "5", "6", "7", "0", "1", "2", "3"]);
+        assert_eq!(ids, ["4", "5", "6", "7", "0", "1", "3"], "the power button (2) takes no part in effects");
         assert!(o[0].starts_with("187c:0550/"));
     }
 
