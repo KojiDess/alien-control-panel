@@ -100,10 +100,26 @@ pub enum KeyAction {
 
 const VK_ESCAPE: u16 = 0x1B;
 
+/// How long Settings > Change waits for a key before giving up.
+pub const RECORD_WINDOW: Duration = Duration::from_secs(15);
+
+pub fn recording_live(started: Option<Instant>, now: Instant) -> bool {
+    started.is_some_and(|t| now.saturating_duration_since(t) < RECORD_WINDOW)
+}
+
+/// Shift, Ctrl, Alt, Windows and the raw-input filler key: never a brightness key on their
+/// own (a combo would record its modifier and turn every Ctrl+C into a brightness step).
+fn is_modifier(vk: u16) -> bool {
+    matches!(vk, 0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C | 0xFF)
+}
+
 /// What a key press does: while recording, it becomes the brightness key (Esc cancels);
 /// otherwise the brightness key steps the brightness and every other key is ignored.
 pub fn on_key(recording: &mut bool, key: &mut u16, vk: u16) -> KeyAction {
     if *recording {
+        if is_modifier(vk) {
+            return KeyAction::Ignore;
+        }
         *recording = false;
         if vk == VK_ESCAPE {
             return KeyAction::Cancelled;
@@ -248,7 +264,8 @@ struct Engine {
     preset_saved: Option<u8>,
     /// (game, preset) already applied, so a manual change during the game is left alone.
     preset_applied: Option<(String, u8)>,
-    recording_key: bool,
+    /// When Settings > Change started waiting for a key.
+    recording_since: Option<Instant>,
 }
 
 impl Engine {
@@ -324,7 +341,7 @@ impl Engine {
             running_game: None,
             preset_saved: None,
             preset_applied: None,
-            recording_key: false,
+            recording_since: None,
         }
     }
 
@@ -396,6 +413,10 @@ impl Engine {
                 Err(RecvTimeoutError::Timeout) => {}
             }
             next = Instant::now() + Duration::from_secs(1);
+            if self.recording_since.is_some() && !recording_live(self.recording_since, Instant::now()) {
+                self.recording_since = None;
+                activity::push("No key pressed, brightness key unchanged");
+            }
             if slow.elapsed() >= Duration::from_secs(3) {
                 slow = Instant::now();
                 refresh_processes(&mut self.sys);
@@ -437,7 +458,12 @@ impl Engine {
     }
 
     fn key_pressed(&mut self, vk: u16) -> bool {
-        match on_key(&mut self.recording_key, &mut self.settings.brightness_key, vk) {
+        let mut recording = recording_live(self.recording_since, Instant::now());
+        let action = on_key(&mut recording, &mut self.settings.brightness_key, vk);
+        if !recording {
+            self.recording_since = None;
+        }
+        match action {
             KeyAction::Recorded => {
                 self.save();
                 activity::push(format!("Brightness key set to {}", crate::system::hotkey::key_name(vk)));
@@ -561,10 +587,10 @@ impl Engine {
                 self.settings.start_with_windows = start_with_windows;
                 self.save();
             }
-            Cmd::RecordKey(on) => self.recording_key = on,
+            Cmd::RecordKey(on) => self.recording_since = on.then(Instant::now),
             Cmd::SetBrightnessKey(vk) => {
                 self.settings.brightness_key = vk;
-                self.recording_key = false;
+                self.recording_since = None;
                 self.save();
                 activity::push(format!("Brightness key set to {}", crate::system::hotkey::key_name(vk)));
             }
@@ -632,7 +658,7 @@ impl Engine {
             running_game: self.running_game.clone(),
             active_profile: who,
             overrides: over,
-            recording_key: self.recording_key,
+            recording_key: self.recording_since.is_some(),
             brightness_key_name: crate::system::hotkey::key_name(self.settings.brightness_key),
             activity: activity::recent(40),
         };
@@ -679,6 +705,25 @@ mod layer_tests {
         assert_eq!((rec, key), (false, 0x7B));
         assert_eq!(on_key(&mut rec, &mut key, 0x7B), KeyAction::Cycle);
         assert_eq!(on_key(&mut rec, &mut key, 0x81), KeyAction::Ignore);
+    }
+
+    #[test]
+    fn recording_skips_modifier_keys() {
+        let (mut rec, mut key) = (true, 0x81u16);
+        for m in [0x10, 0x11, 0x12, 0xA0, 0xA3, 0x5B, 0x5C, 0xFF] {
+            assert_eq!(on_key(&mut rec, &mut key, m), KeyAction::Ignore, "vk {m:#x}");
+            assert!(rec, "still waiting after {m:#x}");
+        }
+        assert_eq!(on_key(&mut rec, &mut key, 0x7B), KeyAction::Recorded);
+        assert_eq!(key, 0x7B);
+    }
+
+    #[test]
+    fn recording_ends_after_a_while() {
+        let t0 = Instant::now();
+        assert!(recording_live(Some(t0), t0 + Duration::from_secs(5)));
+        assert!(!recording_live(Some(t0), t0 + RECORD_WINDOW));
+        assert!(!recording_live(None, t0));
     }
 
     #[test]

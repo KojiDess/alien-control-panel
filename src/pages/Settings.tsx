@@ -13,6 +13,8 @@ export function SettingsPage({ snap }: { snap: Snapshot }) {
   const { checkNow, checking } = useUpdates();
   const [version, setVersion] = useState("");
   useEffect(() => { appVersion().then(setVersion); }, []);
+  // Leaving the page stops a key recording, so a later keystroke elsewhere can't become the brightness key
+  useEffect(() => () => { api.recordKey(false).catch(() => {}); }, []);
   return (
     <div className="page" style={{ maxWidth: 880 }}>
       <div className="page-head"><div><h1>Settings</h1></div></div>

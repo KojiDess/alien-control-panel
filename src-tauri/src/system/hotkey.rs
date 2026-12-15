@@ -3,7 +3,6 @@
 
 use crate::activity;
 use std::cell::RefCell;
-use std::collections::HashSet;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -18,17 +17,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Turns raw key events into presses: the first key-down counts, auto-repeat doesn't,
 /// key-up re-arms the key.
+/// Only the last key pressed is tracked: auto-repeat only ever repeats that key, and any
+/// other key press heals a key-up that never arrived (secure desktop, make-only devices).
 #[derive(Default)]
 pub struct Repeat {
-    held: HashSet<u16>,
+    last_down: Option<u16>,
 }
 
 impl Repeat {
     pub fn press(&mut self, vk: u16, down: bool) -> bool {
         if down {
-            self.held.insert(vk)
+            let new = self.last_down != Some(vk);
+            self.last_down = Some(vk);
+            new
         } else {
-            self.held.remove(&vk);
+            if self.last_down == Some(vk) {
+                self.last_down = None;
+            }
             false
         }
     }
@@ -73,6 +78,10 @@ unsafe fn run() -> windows::core::Result<()> {
     let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: class, ..Default::default() };
     RegisterClassW(&wc);
     let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(instance.into()), None)?;
+    // Windows keeps one raw-input target per process for keyboards (page 1, usage 6): this
+    // registration replaces the one tao makes for its device events, which the app doesn't
+    // use. Nothing else in the app may register keyboard raw input, or the brightness key
+    // silently stops working.
     let dev = RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x06, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd };
     RegisterRawInputDevices(&[dev], std::mem::size_of::<RAWINPUTDEVICE>() as u32)?;
     let mut msg = MSG::default();
@@ -114,6 +123,16 @@ mod tests {
         assert!(!r.press(0x81, true), "auto-repeat");
         assert!(!r.press(0x81, false));
         assert!(r.press(0x81, true));
+    }
+
+    #[test]
+    fn missed_key_up_does_not_swallow_the_next_press() {
+        let mut r = Repeat::default();
+        assert!(r.press(0x81, true));
+        // the key-up never arrives (secure desktop, a make-only hotkey device)
+        assert!(r.press(0x41, true), "another key heals it");
+        assert!(r.press(0x81, true));
+        assert!(r.press(0x81, false) == false && r.press(0x81, true), "normal up/down still counts");
     }
 
     #[test]
