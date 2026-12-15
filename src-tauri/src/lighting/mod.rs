@@ -1,0 +1,303 @@
+//! AlienFX lighting: find the lighting controllers, name their lights, and apply colors.
+//!
+//! Known models get a named light map. Unknown models get numbered lights; the user can find
+//! each one with "Identify" (it flashes), rename it, mark it as keyboard, or add more IDs.
+
+pub mod hid;
+pub mod protocol;
+
+use crate::activity;
+use crate::settings::{LightingSetting, Settings};
+use anyhow::{anyhow, Result};
+use protocol::{v4, v5, v6, Api, Rgb};
+use serde::Serialize;
+use std::thread::sleep;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LightInfo {
+    pub id: u8,
+    pub name: String,
+    pub keyboard: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeviceView {
+    pub key: String,
+    pub name: String,
+    pub api: Api,
+    /// true when the lights come from a known model map rather than generic numbering
+    pub mapped: bool,
+    pub lights: Vec<LightInfo>,
+}
+
+struct Device {
+    key: String,
+    name: String,
+    api: Api,
+    mapped: bool,
+    base: Vec<LightInfo>,
+    hid: Option<hid::HidDevice>,
+    feature_len: usize,
+    v6_ready: bool,
+}
+
+pub fn light_key(device: &str, id: u8) -> String {
+    format!("{device}/{id}")
+}
+
+fn named(list: &[(u8, &str, bool)]) -> Vec<LightInfo> {
+    list.iter().map(|&(id, name, keyboard)| LightInfo { id, name: name.into(), keyboard }).collect()
+}
+
+/// Light maps for models we know. `model` is the BIOS product name, e.g. "Alienware m15 R6".
+fn known_map(vid: u16, pid: u16, model: &str) -> Option<Vec<LightInfo>> {
+    let m = model.to_ascii_lowercase();
+    match (vid, pid) {
+        (0x187C, 0x0550) if m.contains("m15 r6") || m.contains("m15 r5") => Some(named(&[
+            (0, "Back right", false),
+            (1, "Back left", false),
+            (2, "Power button", false),
+            (3, "Alien head", false),
+            (4, "Keyboard left", true),
+            (5, "Keyboard center-left", true),
+            (6, "Keyboard center-right", true),
+            (7, "Keyboard right", true),
+        ])),
+        _ => None,
+    }
+}
+
+fn generic_map(api: Api) -> Vec<LightInfo> {
+    match api {
+        Api::V5 => (0..4).map(|i| LightInfo { id: i, name: format!("Keyboard zone {}", i + 1), keyboard: true }).collect(),
+        Api::V4 | Api::V6 => (0..8).map(|i| LightInfo { id: i, name: format!("Light {}", i + 1), keyboard: false }).collect(),
+    }
+}
+
+pub fn parse_hex(s: &str) -> Option<Rgb> {
+    let h = s.trim_start_matches('#');
+    if h.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some(((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+pub struct Lighting {
+    devices: Vec<Device>,
+    last: Option<LightingSetting>,
+    pub simulated: bool,
+}
+
+impl Lighting {
+    pub fn discover(simulated: bool, model: &str) -> Self {
+        let mut devices = Vec::new();
+        if simulated {
+            devices.push(Device {
+                key: "187c:0550".into(),
+                name: "Lighting controller (simulated)".into(),
+                api: Api::V4,
+                mapped: true,
+                base: known_map(0x187C, 0x0550, "Alienware m15 R6").unwrap(),
+                hid: None,
+                feature_len: 0,
+                v6_ready: false,
+            });
+        } else {
+            for info in hid::enumerate(&[0x187C, 0x0D62]) {
+                let Some(api) = Api::detect(info.vid, info.usage, info.output_len, info.feature_len) else { continue };
+                let key = format!("{:04x}:{:04x}", info.vid, info.pid);
+                if devices.iter().any(|d: &Device| d.key == key) {
+                    continue; // first matching interface wins
+                }
+                let hid = match hid::HidDevice::open(&info) {
+                    Ok(h) => Some(h),
+                    Err(e) => {
+                        activity::push(format!("Lighting device {key} found but not usable: {e}"));
+                        continue;
+                    }
+                };
+                let map = known_map(info.vid, info.pid, model);
+                let name = match api {
+                    Api::V5 => "RGB keyboard",
+                    _ => "Lighting controller",
+                };
+                activity::push(format!("Found {name} {key} (AlienFX {api:?})"));
+                devices.push(Device {
+                    key,
+                    name: name.into(),
+                    api,
+                    mapped: map.is_some(),
+                    base: map.unwrap_or_else(|| generic_map(api)),
+                    hid,
+                    feature_len: info.feature_len as usize,
+                    v6_ready: false,
+                });
+            }
+        }
+        Self { devices, last: None, simulated }
+    }
+
+    pub fn views(&self, s: &Settings) -> Vec<DeviceView> {
+        self.devices
+            .iter()
+            .map(|d| DeviceView { key: d.key.clone(), name: d.name.clone(), api: d.api, mapped: d.mapped, lights: lights_of(d, s) })
+            .collect()
+    }
+
+    /// Send colors if they changed since the last call (or `force`).
+    pub fn apply(&mut self, setting: &LightingSetting, s: &Settings, force: bool) {
+        if !force && self.last.as_ref() == Some(setting) {
+            return;
+        }
+        self.last = Some(setting.clone());
+        if self.simulated {
+            return;
+        }
+        for d in &mut self.devices {
+            let lights = lights_of(d, s);
+            let mut colors: Vec<(u8, Rgb)> = Vec::new();
+            for l in &lights {
+                if let Some(c) = setting.colors.get(&light_key(&d.key, l.id)).and_then(|h| parse_hex(h)) {
+                    colors.push((l.id, c));
+                }
+            }
+            let ids: Vec<u8> = lights.iter().map(|l| l.id).collect();
+            if let Err(e) = send(d, &colors, &ids, setting.brightness) {
+                activity::push(format!("Lighting {}: {e}", d.key));
+            }
+        }
+    }
+
+    /// Flash one light white so the user can find it, then restore.
+    pub fn identify(&mut self, device: &str, id: u8, s: &Settings) -> Result<()> {
+        let d = self.devices.iter_mut().find(|d| d.key == device).ok_or_else(|| anyhow!("no such device"))?;
+        if d.hid.is_none() {
+            return Ok(());
+        }
+        let ids: Vec<u8> = lights_of(d, s).iter().map(|l| l.id).collect();
+        for k in 0..6 {
+            let c = if k % 2 == 0 { (255, 255, 255) } else { (0, 0, 0) };
+            send(d, &[(id, c)], &ids, 100)?;
+            sleep(Duration::from_millis(250));
+        }
+        if let Some(last) = self.last.clone() {
+            self.apply(&last, s, true);
+        }
+        Ok(())
+    }
+}
+
+fn lights_of(d: &Device, s: &Settings) -> Vec<LightInfo> {
+    let mut v = d.base.clone();
+    if let Some(extra) = s.extra_lights.get(&d.key) {
+        for &id in extra {
+            if !v.iter().any(|l| l.id == id) {
+                v.push(LightInfo { id, name: format!("Light {}", id + 1), keyboard: false });
+            }
+        }
+    }
+    for l in &mut v {
+        if let Some(m) = s.light_meta.get(&light_key(&d.key, l.id)) {
+            if let Some(n) = m.name.as_ref().filter(|n| !n.trim().is_empty()) {
+                l.name = n.clone();
+            }
+            if let Some(k) = m.keyboard {
+                l.keyboard = k;
+            }
+        }
+    }
+    v.sort_by_key(|l| l.id);
+    v
+}
+
+fn send(d: &mut Device, colors: &[(u8, Rgb)], all_ids: &[u8], brightness: u8) -> Result<()> {
+    let Some(h) = d.hid.as_ref() else { return Ok(()) };
+    match d.api {
+        Api::V4 => {
+            wait_ready_v4(h);
+            for p in v4::reset() {
+                h.set_output_report(&p)?;
+            }
+            for (c, ids) in group_by_color(colors) {
+                for p in v4::set_color(&ids, c) {
+                    h.set_output_report(&p)?;
+                }
+            }
+            h.set_output_report(&v4::apply())?;
+            for p in v4::brightness(all_ids, brightness) {
+                h.set_output_report(&p)?;
+            }
+        }
+        Api::V5 => {
+            let len = d.feature_len;
+            h.set_feature(&v5::reset(len))?;
+            for p in v5::set_colors(len, colors) {
+                h.set_feature(&p)?;
+            }
+            h.set_feature(&v5::apply(len))?;
+            h.set_feature(&v5::brightness(len, brightness))?;
+        }
+        Api::V6 => {
+            if !d.v6_ready {
+                h.write(&v6::init())?;
+                d.v6_ready = true;
+            }
+            for (c, ids) in group_by_color(colors) {
+                let mask = ids.iter().filter(|&&i| i < 8).fold(0u8, |m, &i| m | 1 << i);
+                h.write(&v6::set_color(mask, c, brightness))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn wait_ready_v4(h: &hid::HidDevice) {
+    for _ in 0..40 {
+        match h.get_input_report(v4::LEN) {
+            Some(b) if b.get(2) == Some(&v4::BUSY) => sleep(Duration::from_millis(5)),
+            _ => return,
+        }
+    }
+}
+
+fn group_by_color(colors: &[(u8, Rgb)]) -> Vec<(Rgb, Vec<u8>)> {
+    let mut groups: Vec<(Rgb, Vec<u8>)> = Vec::new();
+    for &(id, c) in colors {
+        match groups.iter_mut().find(|g| g.0 == c) {
+            Some(g) => g.1.push(id),
+            None => groups.push((c, vec![id])),
+        }
+    }
+    groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_colors() {
+        assert_eq!(parse_hex("#ff8000"), Some((255, 128, 0)));
+        assert_eq!(parse_hex("00ff00"), Some((0, 255, 0)));
+        assert_eq!(parse_hex("#fff"), None);
+    }
+
+    #[test]
+    fn groups_same_colors() {
+        let g = group_by_color(&[(1, (1, 1, 1)), (2, (2, 2, 2)), (3, (1, 1, 1))]);
+        assert_eq!(g, vec![((1, 1, 1), vec![1, 3]), ((2, 2, 2), vec![2])]);
+    }
+
+    #[test]
+    fn m15_r6_gets_named_map_and_user_names_win() {
+        let l = Lighting::discover(true, "Alienware m15 R6");
+        let mut s = Settings::default();
+        s.light_meta.insert("187c:0550/3".into(), crate::settings::LightMeta { name: Some("Logo".into()), keyboard: None });
+        let v = l.views(&s);
+        assert_eq!(v[0].lights.len(), 8);
+        assert_eq!(v[0].lights.iter().filter(|l| l.keyboard).count(), 4);
+        assert_eq!(v[0].lights[3].name, "Logo");
+    }
+}

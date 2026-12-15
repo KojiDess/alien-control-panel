@@ -1,0 +1,179 @@
+//! Persistent settings (%APPDATA%\Frostline\settings.json).
+//!
+//! The Desktop profile applies when no game is running. A game profile overrides only the
+//! parts it sets (fans, lighting, turbo); anything left unset falls through to Desktop.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FanMode {
+    #[default]
+    Bios,
+    Fixed,
+    Curve,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FanSetting {
+    pub mode: FanMode,
+    /// Fixed mode: % of max RPM (0 = lowest the BIOS allows).
+    pub target: u8,
+    /// Curve mode: (°C, % of max RPM) points.
+    pub curve: Vec<(i32, u8)>,
+    /// Sensor the curve follows; None = CPU fan → CPU, GPU fan → GPU.
+    pub sensor: Option<u8>,
+}
+
+impl Default for FanSetting {
+    fn default() -> Self {
+        Self { mode: FanMode::Bios, target: 50, curve: vec![(40, 25), (55, 35), (70, 55), (80, 75), (90, 100)], sensor: None }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LightingSetting {
+    /// 0-100
+    pub brightness: u8,
+    /// "device-key/light-id" → "#rrggbb"
+    pub colors: BTreeMap<String, String>,
+}
+
+impl Default for LightingSetting {
+    fn default() -> Self {
+        Self { brightness: 100, colors: BTreeMap::new() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Profile {
+    /// fan id (decimal string) → setting
+    pub fans: BTreeMap<String, FanSetting>,
+    pub lighting: LightingSetting,
+    pub turbo_off: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct GameProfile {
+    pub enabled: bool,
+    pub fans: Option<BTreeMap<String, FanSetting>>,
+    pub lighting: Option<LightingSetting>,
+    pub turbo_off: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManualGame {
+    pub id: String,
+    pub name: String,
+    pub exe: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LightMeta {
+    pub name: Option<String>,
+    pub keyboard: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub desktop: Profile,
+    pub games: BTreeMap<String, GameProfile>,
+    pub manual_games: Vec<ManualGame>,
+    pub hidden_games: Vec<String>,
+    /// "device-key/light-id" → user name / keyboard flag
+    pub light_meta: BTreeMap<String, LightMeta>,
+    /// device key → extra light ids the user added for unmapped models
+    pub extra_lights: BTreeMap<String, Vec<u8>>,
+    pub kill_awcc: bool,
+    pub close_to_tray: bool,
+    pub start_with_windows: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            desktop: Profile::default(),
+            games: BTreeMap::new(),
+            manual_games: Vec::new(),
+            hidden_games: Vec::new(),
+            light_meta: BTreeMap::new(),
+            extra_lights: BTreeMap::new(),
+            kill_awcc: false,
+            close_to_tray: true,
+            start_with_windows: false,
+        }
+    }
+}
+
+pub fn fan_map(m: &BTreeMap<String, FanSetting>) -> HashMap<u8, FanSetting> {
+    m.iter().filter_map(|(k, v)| k.parse::<u8>().ok().map(|id| (id, v.clone()))).collect()
+}
+
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("Frostline");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+pub struct Store {
+    path: PathBuf,
+}
+
+impl Store {
+    /// The simulator keeps its own file so it never touches real settings.
+    pub fn new(simulated: bool) -> Self {
+        let name = if simulated { "settings.simulated.json" } else { "settings.json" };
+        Self { path: data_dir().join(name) }
+    }
+
+    pub fn load(&self) -> Settings {
+        match std::fs::read_to_string(&self.path) {
+            Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
+                crate::activity::push(format!("Settings file was unreadable ({e}); starting fresh"));
+                let _ = std::fs::copy(&self.path, self.path.with_extension("json.bad"));
+                Settings::default()
+            }),
+            Err(_) => Settings::default(),
+        }
+    }
+
+    pub fn save(&self, s: &Settings) {
+        let tmp = self.path.with_extension("json.tmp");
+        if let Ok(json) = serde_json::to_string_pretty(s) {
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &self.path);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_or_partial_files_load_with_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"desktop":{"turbo_off":true}}"#).unwrap();
+        assert!(s.desktop.turbo_off);
+        assert_eq!(s.desktop.lighting.brightness, 100);
+        assert!(s.close_to_tray);
+    }
+
+    #[test]
+    fn round_trips() {
+        let mut s = Settings::default();
+        s.desktop.fans.insert("50".into(), FanSetting { mode: FanMode::Curve, ..Default::default() });
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(fan_map(&back.desktop.fans)[&50].mode, FanMode::Curve);
+    }
+}

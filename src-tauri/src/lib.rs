@@ -1,14 +1,188 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+mod activity;
+mod engine;
+mod games;
+mod lighting;
+mod settings;
+mod system;
+mod thermal;
+
+use engine::{Cmd, EngineHandle, Snapshot};
+use settings::{FanSetting, GameProfile, LightMeta, LightingSetting};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, State, WindowEvent};
+
+type R = Result<(), String>;
+
+static SHUT_DOWN: AtomicBool = AtomicBool::new(false);
+
 #[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
+fn snapshot(e: State<EngineHandle>) -> Snapshot {
+    e.snapshot.lock().map(|s| s.clone()).unwrap_or_default()
+}
+#[tauri::command]
+fn set_fan(e: State<EngineHandle>, id: u8, setting: FanSetting) -> R {
+    e.send(Cmd::SetFan(id, setting))
+}
+#[tauri::command]
+fn set_thermal_profile(e: State<EngineHandle>, id: u8) -> R {
+    e.send(Cmd::SetThermalProfile(id))
+}
+#[tauri::command]
+fn restore_bios(e: State<EngineHandle>) -> R {
+    e.send(Cmd::RestoreBios)
+}
+#[tauri::command]
+fn set_kill_switch(e: State<EngineHandle>, on: bool) -> R {
+    e.send(Cmd::SetKillSwitch(on))
+}
+#[tauri::command]
+fn set_turbo_off(e: State<EngineHandle>, off: bool) -> R {
+    e.send(Cmd::SetTurboOff(off))
+}
+#[tauri::command]
+fn set_lighting(e: State<EngineHandle>, setting: LightingSetting) -> R {
+    e.send(Cmd::SetLighting(setting))
+}
+#[tauri::command]
+fn set_light_meta(e: State<EngineHandle>, key: String, meta: LightMeta) -> R {
+    e.send(Cmd::SetLightMeta(key, meta))
+}
+#[tauri::command]
+fn add_light(e: State<EngineHandle>, device: String, id: u8) -> R {
+    e.send(Cmd::AddLight(device, id))
+}
+#[tauri::command]
+fn identify_light(e: State<EngineHandle>, device: String, id: u8) -> R {
+    e.send(Cmd::Identify(device, id))
+}
+#[tauri::command]
+fn set_game_profile(e: State<EngineHandle>, id: String, profile: GameProfile) -> R {
+    e.send(Cmd::SetGameProfile(id, profile))
+}
+#[tauri::command]
+fn add_game(e: State<EngineHandle>, exe: String) -> R {
+    e.send(Cmd::AddGame(exe))
+}
+#[tauri::command]
+fn hide_game(e: State<EngineHandle>, id: String, hide: bool) -> R {
+    e.send(Cmd::HideGame(id, hide))
+}
+#[tauri::command]
+fn rescan_games(e: State<EngineHandle>) -> R {
+    e.send(Cmd::Rescan)
+}
+#[tauri::command]
+fn set_app_options(e: State<EngineHandle>, close_to_tray: bool, start_with_windows: bool) -> R {
+    e.send(Cmd::SetAppOptions { close_to_tray, start_with_windows })
+}
+#[tauri::command]
+async fn game_image(e: State<'_, EngineHandle>, id: String) -> Result<Option<String>, String> {
+    let game = e.snapshot.lock().ok().and_then(|s| s.games.iter().find(|g| g.id == id).cloned());
+    Ok(game.and_then(|g| games::image_data_url(&g)))
+}
+
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn quit(app: &tauri::AppHandle) {
+    if !SHUT_DOWN.swap(true, Ordering::SeqCst) {
+        if let Some(e) = app.try_state::<EngineHandle>() {
+            let _ = e.send(Cmd::Shutdown); // release fans, restore AWCC and turbo
+        }
+    }
+    app.exit(0);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let engine = engine::spawn(move |s| {
+                let _ = handle.emit("snapshot", s);
+            });
+            app.manage(engine);
+
+            let show = MenuItem::with_id(app, "show", "Open Frostline", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit (fans back to BIOS)", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &quit_item])?;
+            TrayIconBuilder::with_id("main")
+                .icon(app.default_window_icon().cloned().expect("icon"))
+                .tooltip("Frostline")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, ev| match ev.id().as_ref() {
+                    "show" => show_main(app),
+                    "quit" => quit(app),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, ev| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                        show_main(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            if std::env::args().any(|a| a == "--minimized") {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let to_tray = window
+                    .app_handle()
+                    .try_state::<EngineHandle>()
+                    .and_then(|e| e.snapshot.lock().ok().map(|s| s.settings.close_to_tray))
+                    .unwrap_or(true);
+                if to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    api.prevent_close();
+                    quit(window.app_handle());
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            set_fan,
+            set_thermal_profile,
+            restore_bios,
+            set_kill_switch,
+            set_turbo_off,
+            set_lighting,
+            set_light_meta,
+            add_light,
+            identify_light,
+            set_game_profile,
+            add_game,
+            hide_game,
+            rescan_games,
+            set_app_options,
+            game_image
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Frostline");
+
+    app.run(|app, event| {
+        if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
+            if !SHUT_DOWN.swap(true, Ordering::SeqCst) {
+                if let Some(e) = app.try_state::<EngineHandle>() {
+                    let _ = e.send(Cmd::Shutdown);
+                }
+            }
+        }
+    });
 }
