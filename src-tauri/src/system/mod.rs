@@ -1,6 +1,7 @@
 pub mod autostart;
 pub mod hotkey;
 pub mod killswitch;
+pub mod quit_signal;
 pub mod turbo;
 
 use std::os::windows::process::CommandExt;

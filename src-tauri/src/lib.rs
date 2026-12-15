@@ -130,6 +130,8 @@ pub fn run() {
             let engine = engine::spawn(move |s| {
                 let _ = handle.emit("snapshot", s);
             });
+            let quitter = app.handle().clone();
+            system::quit_signal::listen(move || quit(&quitter));
             let keys = engine.clone();
             system::hotkey::spawn(move |vk| keys.post(Cmd::KeyPressed(vk)));
             app.manage(engine);
