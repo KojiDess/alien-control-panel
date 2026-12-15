@@ -26,9 +26,20 @@ export interface SensorState {
   celsius: number;
 }
 
+export type EffectKind = "static" | "breathing" | "cycle" | "morph" | "wave";
+export type Speed = "slow" | "medium" | "fast";
+
+export interface Effect {
+  kind: EffectKind;
+  speed: Speed;
+  /** Morph target; white when null */
+  color2: string | null;
+}
+
 export interface LightingSetting {
   brightness: number;
   colors: Record<string, string>;
+  effect: Effect;
 }
 
 export interface Profile {

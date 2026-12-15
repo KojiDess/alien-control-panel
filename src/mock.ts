@@ -62,6 +62,7 @@ const s: Snapshot = {
       fans: {},
       lighting: {
         brightness: 80,
+        effect: { kind: "static", speed: "medium", color2: null },
         colors: {
           "187c:0550/0": "#1fd3e6", "187c:0550/1": "#1fd3e6", "187c:0550/2": "#e9fbfd", "187c:0550/3": "#1fd3e6",
           "187c:0550/4": "#0b8fa3", "187c:0550/5": "#1fd3e6", "187c:0550/6": "#1fd3e6", "187c:0550/7": "#0b8fa3",
@@ -70,7 +71,7 @@ const s: Snapshot = {
       turbo_off: false,
     },
     games: {
-      "steam:1091500": { enabled: true, thermal: null, fans: { "50": { mode: "fixed", target: 80, curve: [], sensor: null } }, lighting: { brightness: 100, colors: { "187c:0550/4": "#f2e14c", "187c:0550/5": "#f2e14c", "187c:0550/6": "#f2e14c", "187c:0550/7": "#f2e14c" } }, turbo: null },
+      "steam:1091500": { enabled: true, thermal: null, fans: { "50": { mode: "fixed", target: 80, curve: [], sensor: null } }, lighting: { brightness: 100, effect: { kind: "breathing", speed: "medium", color2: null }, colors: { "187c:0550/4": "#f2e14c", "187c:0550/5": "#f2e14c", "187c:0550/6": "#f2e14c", "187c:0550/7": "#f2e14c" } }, turbo: null },
       "*": { enabled: true, thermal: 0xa1, fans: null, lighting: null, turbo: "aggressive" },
     },
     manual_games: [],

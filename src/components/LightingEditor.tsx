@@ -1,14 +1,50 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Crosshair, Keyboard, Lightbulb, Plus } from "lucide-react";
-import type { DeviceView, LightingSetting, Settings } from "../types";
+import type { DeviceView, EffectKind, LightingSetting, Settings, Speed } from "../types";
+import { animated, frameColors, lightOrder } from "../effects";
 import { lightKey } from "../types";
 import { LaptopRender } from "./LaptopRender";
-import { Slider, Switch, useAct } from "./controls";
+import { Segmented, Slider, Switch, useAct } from "./controls";
 import { api } from "../api";
 
 /** Back lighting: the rear lights plus the alien head on the lid, by name ("Back …", "Rear …",
  *  "Alien head", "Logo", "Lid …") in the light maps, or as the user named them on unmapped models */
 const isBackLight = (name: string, keyboard: boolean) => !keyboard && /\b(back|rear|lid|logo)\b|alien\s*head/i.test(name);
+
+const EFFECTS: { value: EffectKind; label: string }[] = [
+  { value: "static", label: "Static" },
+  { value: "breathing", label: "Breathing" },
+  { value: "cycle", label: "Color cycle" },
+  { value: "morph", label: "Morph" },
+  { value: "wave", label: "Rainbow wave" },
+];
+const SPEEDS: { value: Speed; label: string }[] = [
+  { value: "slow", label: "Slow" },
+  { value: "medium", label: "Medium" },
+  { value: "fast", label: "Fast" },
+];
+const EFFECT_HINT: Record<EffectKind, string> = {
+  static: "Each light keeps its color",
+  breathing: "Each light fades in and out in its own color",
+  cycle: "Every light moves through the rainbow together, whatever its color",
+  morph: "Each light blends between its color and the second color",
+  wave: "The rainbow sweeps across the keyboard, then the other lights",
+};
+
+/** Colors for the preview: the effect's current frame, redrawn every animation frame */
+function useFrameColors(value: LightingSetting, devices: DeviceView[]) {
+  const order = useMemo(() => lightOrder(devices), [devices]);
+  const [t, setT] = useState(0);
+  const moving = animated(value);
+  useEffect(() => {
+    if (!moving) return;
+    let raf = 0;
+    const tick = (now: number) => { setT(now); raf = requestAnimationFrame(tick); };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [moving]);
+  return moving ? frameColors(value, order, t) : value.colors;
+}
 
 const PALETTE = ["#1fd3e6", "#ffffff", "#ff3b30", "#ff9f0a", "#f2e14c", "#30d158", "#2f6bff", "#bf5af2"];
 
@@ -21,6 +57,9 @@ export function LightingEditor({ devices, value, onChange, settings, manage }: {
   const cur = all.find((x) => x.key === sel);
   const color = sel ? value.colors[sel] : undefined;
   const [newId, setNewId] = useState("");
+  const shown = useFrameColors(value, devices);
+  const effect = value.effect ?? { kind: "static", speed: "medium", color2: null };
+  const setEffect = (e: Partial<typeof effect>) => onChange({ ...value, effect: { ...effect, ...e } });
 
   const setColors = (keys: string[], c: string | null) => {
     const colors = { ...value.colors };
@@ -45,7 +84,7 @@ export function LightingEditor({ devices, value, onChange, settings, manage }: {
     <div className={`light-layout${manage ? "" : " stacked"}`}>
       <div className="stack">
         <div className="render">
-          <LaptopRender devices={devices} colors={value.colors} brightness={value.brightness} selected={sel} onSelect={setSel} />
+          <LaptopRender devices={devices} colors={shown} brightness={value.brightness} selected={sel} onSelect={setSel} />
         </div>
         {devices.some((d) => !d.mapped) && (
           <p className="hint" style={{ margin: 0 }}>
@@ -60,6 +99,34 @@ export function LightingEditor({ devices, value, onChange, settings, manage }: {
             <span className="num secondary">{value.brightness}%</span>
           </div>
           <Slider label="Brightness" value={value.brightness} onChange={(brightness) => onChange({ ...value, brightness })} />
+        </div>
+
+        <div className="stack-sm" style={{ borderTop: "1px solid var(--line)", paddingTop: 16 }}>
+          <span className="section-label" style={{ margin: 0 }}>Effect</span>
+          <select className="select" aria-label="Effect" value={effect.kind} onChange={(e) => setEffect({ kind: e.target.value as EffectKind })}>
+            {EFFECTS.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
+          </select>
+          <span className="secondary" style={{ fontSize: 13 }}>{EFFECT_HINT[effect.kind]}</span>
+          {effect.kind !== "static" && (
+            <div className="inline" style={{ justifyContent: "space-between", marginTop: 4 }}>
+              <span className="secondary" style={{ fontSize: 13 }}>Speed</span>
+              <Segmented label="Speed" value={effect.speed} options={SPEEDS} onChange={(speed) => setEffect({ speed })} />
+            </div>
+          )}
+          {effect.kind === "morph" && (
+            <div className="stack-sm" style={{ marginTop: 4 }}>
+              <span className="secondary" style={{ fontSize: 13 }}>Second color</span>
+              <div className="palette">
+                {PALETTE.map((c) => (
+                  <button key={c} aria-label={`Second color ${c}`} aria-pressed={(effect.color2 ?? "#ffffff").toLowerCase() === c} style={{ background: c }} onClick={() => setEffect({ color2: c })} />
+                ))}
+              </div>
+              <div className="color-input">
+                <input type="color" aria-label="Custom second color" value={effect.color2 ?? "#ffffff"} onChange={(e) => setEffect({ color2: e.target.value })} />
+                <span className="mono secondary" style={{ flex: 1 }}>{effect.color2 ?? "#ffffff"}</span>
+              </div>
+            </div>
+          )}
         </div>
 
         {cur && (
