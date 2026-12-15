@@ -25,7 +25,7 @@ const initials = (n: string) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((
 
 function Thumb({ game }: { game: Game }) {
   const src = useImage(game);
-  return src ? <img className="thumb" src={src} alt="" /> : <span className="thumb">{initials(game.name)}</span>;
+  return src ? <img className={`thumb${game.art === "logo" ? " logo" : ""}`} src={src} alt="" /> : <span className="thumb">{initials(game.name)}</span>;
 }
 
 const emptyProfile = (): GameProfile => ({ enabled: true, thermal: null, fans: null, lighting: null, turbo: null });
@@ -59,7 +59,7 @@ function Detail({ game, snap }: { game?: Game; snap: Snapshot }) {
 
   return (
     <section className="card">
-      {src && <div className="game-hero"><img src={src} alt="" /></div>}
+      {src && game?.art !== "logo" && <div className="game-hero"><img src={src} alt="" /></div>}
       <div className="game-title">
         <div>
           <h2>{game ? game.name : "All games"}</h2>

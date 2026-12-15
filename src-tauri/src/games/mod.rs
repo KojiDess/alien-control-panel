@@ -1,6 +1,7 @@
 //! Game library: finds installed games from the common launchers, and detects which one is
 //! running by matching process paths against each game's install folder.
 
+pub mod art;
 pub mod vdf;
 
 use crate::settings::ManualGame;
@@ -22,11 +23,14 @@ pub struct Game {
     #[serde(skip)]
     pub image: Option<PathBuf>,
     pub has_image: bool,
+    /// What kind of picture `image` is, so the UI can fit logos instead of cropping them.
+    pub art: Option<art::Art>,
 }
 
 fn game(id: String, name: String, source: &str, dir: PathBuf, exe: Option<String>, image: Option<PathBuf>) -> Game {
     let has_image = image.is_some();
-    Game { id, name, source: source.into(), dir: dir.to_string_lossy().into_owned(), exe, image, has_image }
+    let art = image.as_ref().map(|_| art::Art::Cover);
+    Game { id, name, source: source.into(), dir: dir.to_string_lossy().into_owned(), exe, image, has_image, art }
 }
 
 pub fn scan(manual: &[ManualGame]) -> Vec<Game> {
@@ -44,6 +48,7 @@ pub fn scan(manual: &[ManualGame]) -> Vec<Game> {
     all.retain(|g| !g.dir.is_empty());
     all.sort_by_key(|g| g.name.to_lowercase());
     all.dedup_by(|a, b| a.dir.eq_ignore_ascii_case(&b.dir) && a.exe == b.exe);
+    art::fill(&mut all);
     all
 }
 
@@ -200,8 +205,13 @@ fn riot() -> Vec<Game> {
 }
 
 pub fn image_data_url(g: &Game) -> Option<String> {
-    let bytes = std::fs::read(g.image.as_ref()?).ok()?;
-    Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    let p = g.image.as_ref()?;
+    let (mime, bytes) = if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        ("image/png", art::exe_icon_png(p)?)
+    } else {
+        (art::mime(p), std::fs::read(p).ok()?)
+    };
+    Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
 /// The running game, if any: the game whose folder (or exe) contains a running process.

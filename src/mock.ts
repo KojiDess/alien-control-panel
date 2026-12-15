@@ -83,12 +83,12 @@ const s: Snapshot = {
     start_with_windows: false,
   },
   games: [
-    { id: "steam:1091500", name: "Cyberpunk 2077", source: "Steam", dir: "D:\\SteamLibrary\\steamapps\\common\\Cyberpunk 2077", exe: null, has_image: false },
-    { id: "steam:570", name: "Dota 2", source: "Steam", dir: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\dota 2 beta", exe: null, has_image: false },
-    { id: "epic:Fortnite", name: "Fortnite", source: "Epic Games", dir: "C:\\Program Files\\Epic Games\\Fortnite", exe: null, has_image: false },
-    { id: "steam:1245620", name: "Elden Ring", source: "Steam", dir: "D:\\SteamLibrary\\steamapps\\common\\ELDEN RING", exe: null, has_image: false },
-    { id: "xbox:forza horizon 5", name: "Forza Horizon 5", source: "Xbox", dir: "C:\\XboxGames\\Forza Horizon 5\\Content", exe: null, has_image: false },
-    { id: "riot:valorant", name: "VALORANT", source: "Riot Games", dir: "C:\\Riot Games\\VALORANT", exe: null, has_image: false },
+    { id: "steam:1091500", name: "Cyberpunk 2077", source: "Steam", dir: "D:\\SteamLibrary\\steamapps\\common\\Cyberpunk 2077", exe: null, has_image: false, art: null },
+    { id: "steam:570", name: "Dota 2", source: "Steam", dir: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\dota 2 beta", exe: null, has_image: false, art: null },
+    { id: "epic:Fortnite", name: "Fortnite", source: "Epic Games", dir: "C:\\Program Files\\Epic Games\\Fortnite", exe: null, has_image: false, art: null },
+    { id: "steam:1245620", name: "Elden Ring", source: "Steam", dir: "D:\\SteamLibrary\\steamapps\\common\\ELDEN RING", exe: null, has_image: false, art: null },
+    { id: "xbox:forza horizon 5", name: "Forza Horizon 5", source: "Xbox", dir: "C:\\XboxGames\\Forza Horizon 5\\Content", exe: null, has_image: false, art: null },
+    { id: "riot:valorant", name: "VALORANT", source: "Riot Games", dir: "C:\\Riot Games\\VALORANT", exe: null, has_image: false, art: null },
   ],
   running_game: null,
   active_profile: "desktop",
@@ -246,7 +246,7 @@ export const mock = {
         break;
       case "add_game": {
         const name = String(a.exe).split("\\").pop()!.replace(/\.exe$/i, "");
-        s.games = [...s.games, { id: `manual:${a.exe}`, name, source: "Added by you", dir: String(a.exe).replace(/\\[^\\]+$/, ""), exe: a.exe, has_image: false }];
+        s.games = [...s.games, { id: `manual:${a.exe}`, name, source: "Added by you", dir: String(a.exe).replace(/\\[^\\]+$/, ""), exe: a.exe, has_image: false, art: null }];
         break;
       }
       case "hide_game":

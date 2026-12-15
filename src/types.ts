@@ -75,6 +75,8 @@ export interface Game {
   dir: string;
   exe: string | null;
   has_image: boolean;
+  /** cover = wide artwork; logo = square icon, shown fitted and not used as a banner */
+  art: "cover" | "logo" | null;
 }
 
 export interface LightInfo {
