@@ -4,6 +4,7 @@
 //! each one with "Identify" (it flashes), rename it, mark it as keyboard, or add more IDs.
 
 pub mod hid;
+pub mod effects;
 pub mod protocol;
 
 use crate::activity;

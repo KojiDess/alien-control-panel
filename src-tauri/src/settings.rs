@@ -36,6 +36,50 @@ impl Default for FanSetting {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum EffectKind {
+    #[default]
+    Static,
+    /// Each light fades to 10 % of its color and back.
+    Breathing,
+    /// Every light moves through the hue wheel together.
+    Cycle,
+    /// Each light blends between its color and `color2`.
+    Morph,
+    /// The hue wheel sweeps across the lights, keyboard first, left to right.
+    Wave,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Speed {
+    Slow,
+    #[default]
+    Medium,
+    Fast,
+}
+
+impl Speed {
+    /// One full cycle of the effect.
+    pub fn period_ms(self) -> u64 {
+        match self {
+            Speed::Slow => 6000,
+            Speed::Medium => 3000,
+            Speed::Fast => 1500,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Effect {
+    pub kind: EffectKind,
+    pub speed: Speed,
+    /// Morph target, "#rrggbb"; white when unset.
+    pub color2: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LightingSetting {
@@ -43,11 +87,12 @@ pub struct LightingSetting {
     pub brightness: u8,
     /// "device-key/light-id" → "#rrggbb"
     pub colors: BTreeMap<String, String>,
+    pub effect: Effect,
 }
 
 impl Default for LightingSetting {
     fn default() -> Self {
-        Self { brightness: 100, colors: BTreeMap::new() }
+        Self { brightness: 100, colors: BTreeMap::new(), effect: Effect::default() }
     }
 }
 
