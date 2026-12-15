@@ -1,13 +1,13 @@
 [package]
-name = "mothership"
+name = "alien-control-panel"
 version = "0.1.0"
 description = "Open-source fan, lighting and game-profile control center for Alienware laptops"
-authors = ["Mothership contributors"]
+authors = ["Alien Control Panel contributors"]
 license = "MIT"
 edition = "2021"
 
 [lib]
-name = "mothership_lib"
+name = "alien_control_panel_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

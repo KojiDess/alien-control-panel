@@ -32,7 +32,7 @@ export function LightingEditor({ devices, value, onChange, settings, manage }: {
     return (
       <div className="card empty">
         <h3>No lighting controller found</h3>
-        <p style={{ margin: 0 }}>Mothership looks for AlienFX devices (USB vendor 187C, or a Darfon RGB keyboard). Older models with 9 or 12-byte reports are not supported yet</p>
+        <p style={{ margin: 0 }}>Alien Panel looks for AlienFX devices (USB vendor 187C, or a Darfon RGB keyboard). Older models with 9 or 12-byte reports are not supported yet</p>
       </div>
     );
 

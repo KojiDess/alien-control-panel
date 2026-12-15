@@ -28,7 +28,7 @@ export default function App() {
     <ToastHost>
       <div className="shell">
         <aside className="sidebar">
-          <div className="wordmark"><Logo />Mothership</div>
+          <div className="wordmark"><Logo />Alien Panel</div>
           <nav className="nav">
             {NAV.map(({ id, label, icon: Icon }) => (
               <button key={id} aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}>
@@ -45,6 +45,7 @@ export default function App() {
                 {game ? game.name : "Desktop profile"}
               </div>
               <div className="mono muted">{snap.simulated ? "Simulator" : snap.model}</div>
+              <div className="muted" style={{ fontSize: 12, lineHeight: "16px" }}>Unofficial, not made by Dell</div>
             </div>
           )}
         </aside>

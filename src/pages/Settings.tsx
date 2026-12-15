@@ -19,7 +19,7 @@ export function SettingsPage({ snap }: { snap: Snapshot }) {
         <div className="option">
           <div className="text">
             <div className="title">Keep running when the window closes</div>
-            <div className="desc">Mothership has to run for your fan settings to hold. Quit from the tray icon to hand the fans back to the BIOS</div>
+            <div className="desc">Alien Panel has to run for your fan settings to hold. Quit from the tray icon to hand the fans back to the BIOS</div>
           </div>
           <Switch label="Keep running when the window closes" checked={s.close_to_tray} onChange={(v) => act(api.setAppOptions(v, s.start_with_windows))} />
         </div>
@@ -34,7 +34,7 @@ export function SettingsPage({ snap }: { snap: Snapshot }) {
         </dl>
       </section>
       <p className="hint" style={{ margin: 0 }}>
-        Mothership 0.1.0 · Open source, MIT license · Not affiliated with Dell or Alienware. Fan and lighting control use the same interfaces as Alienware Command Center, at your own risk
+        Alien Control Panel 0.1.0 · Open source, MIT license · Not affiliated with Dell or Alienware. Fan and lighting control use the same interfaces as Alienware Command Center, at your own risk
       </p>
     </div>
   );

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Mothership",
+  "productName": "Alien Control Panel",
   "version": "0.1.0",
-  "identifier": "dev.mothership.app",
+  "identifier": "dev.aliencontrolpanel.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Mothership",
+        "title": "Alien Control Panel",
         "width": 1180,
         "height": 780,
         "minWidth": 900,

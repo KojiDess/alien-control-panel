@@ -154,7 +154,7 @@ export function Games({ snap }: { snap: Snapshot }) {
       <div className="page-head">
         <div>
           <h1>Games</h1>
-          <p>{snap.games.length - hidden.size} games from Steam, Epic, Xbox, GOG, Ubisoft and Riot. Mothership notices when one starts</p>
+          <p>{snap.games.length - hidden.size} games from Steam, Epic, Xbox, GOG, Ubisoft and Riot. Alien Panel notices when one starts</p>
         </div>
         <div className="inline">
           <button className="btn" onClick={() => act(api.rescanGames())}><RefreshCw size={16} strokeWidth={1.5} /> Scan again</button>

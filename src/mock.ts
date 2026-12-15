@@ -225,4 +225,4 @@ export const mock = {
   },
 };
 
-(window as any).__mothershipMock = mock;
+(window as any).__alienPanelMock = mock;

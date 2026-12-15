@@ -1,4 +1,4 @@
-/** Mothership mark: a delta craft seen from above. Original artwork, not Dell's alien head. */
+/** Alien Panel mark: a delta craft seen from above. Original artwork, not Dell's alien head. */
 export function Logo({ size = 20 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
