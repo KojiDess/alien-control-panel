@@ -93,29 +93,34 @@ fn is_steam_tool(appid: &str, name: &str) -> bool {
         || n.contains("steamworks")
 }
 
+/// Steam art, wide header first (it suits the list thumbnail and the banner).
+/// Old Steam: librarycache/<appid>_header.jpg. Current Steam: librarycache/<appid>/<hash>/library_header.jpg.
+const STEAM_ART: [&str; 6] = ["header.jpg", "library_header.jpg", "library_hero.jpg", "library_capsule.jpg", "library_600x900.jpg", "capsule_616x353.jpg"];
+
 fn steam_image(root: &Path, appid: &str) -> Option<PathBuf> {
     let cache = root.join(r"appcache\librarycache");
-    for f in [format!("{appid}_header.jpg"), format!("{appid}_library_hero.jpg")] {
-        let p = cache.join(f);
-        if p.exists() {
-            return Some(p);
+    let mut found: Vec<(usize, PathBuf)> = Vec::new();
+    for (rank, name) in STEAM_ART.iter().enumerate() {
+        let p = cache.join(format!("{appid}_{name}"));
+        if p.is_file() {
+            found.push((rank, p));
         }
     }
-    // newer layout: librarycache/<appid>/.../header.jpg
-    let dir = cache.join(appid);
-    let mut stack = vec![(dir, 0)];
+    let mut stack = vec![(cache.join(appid), 0)];
     while let Some((d, depth)) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             let p = e.path();
-            if p.is_dir() && depth < 2 {
-                stack.push((p, depth + 1));
-            } else if p.file_name().is_some_and(|n| n == "header.jpg") {
-                return Some(p);
+            if p.is_dir() {
+                if depth < 2 {
+                    stack.push((p, depth + 1));
+                }
+            } else if let Some(rank) = p.file_name().and_then(|n| n.to_str()).and_then(|n| STEAM_ART.iter().position(|a| a.eq_ignore_ascii_case(n))) {
+                found.push((rank, p));
             }
         }
     }
-    None
+    found.into_iter().min_by_key(|(r, _)| *r).map(|(_, p)| p)
 }
 
 fn epic() -> Vec<Game> {
@@ -223,6 +228,23 @@ pub fn running(games: &[Game], sys: &System) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_current_and_old_steam_art() {
+        let root = std::env::temp_dir().join(format!("acp-steam-art-{}", std::process::id()));
+        let cache = root.join(r"appcache\librarycache");
+        let hashed = cache.join("2357570").join("32426bd2");
+        std::fs::create_dir_all(&hashed).unwrap();
+        std::fs::create_dir_all(cache.join("2357570").join("9df7b7f3")).unwrap();
+        std::fs::write(hashed.join("library_header.jpg"), b"x").unwrap();
+        std::fs::write(cache.join("2357570").join("9df7b7f3").join("library_hero.jpg"), b"x").unwrap();
+        std::fs::write(cache.join("2357570").join("da42bd29.jpg"), b"x").unwrap(); // small icon, not art
+        std::fs::write(cache.join("427520_header.jpg"), b"x").unwrap();
+        assert_eq!(steam_image(&root, "2357570"), Some(hashed.join("library_header.jpg")));
+        assert_eq!(steam_image(&root, "427520"), Some(cache.join("427520_header.jpg")));
+        assert_eq!(steam_image(&root, "1"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn filters_steam_tools() {
