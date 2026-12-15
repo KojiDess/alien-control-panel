@@ -247,3 +247,18 @@ input[type="range"]:disabled { opacity: 0.45; cursor: default; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
 .bar { height: 4px; border-radius: 2px; background: var(--raised-2); overflow: hidden; }
 .bar div { height: 100%; background: var(--accent); transition: width 200ms var(--ease); }
+
+/* Keyboard key, e.g. the brightness key in Settings */
+.keycap {
+  display: inline-block;
+  min-width: 24px;
+  margin-right: 8px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--text);
+  font: 500 12px/18px var(--mono);
+  text-align: center;
+}

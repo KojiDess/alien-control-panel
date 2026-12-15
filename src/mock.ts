@@ -79,6 +79,7 @@ const s: Snapshot = {
     extra_lights: {},
     kill_awcc: false,
     close_to_tray: true,
+    brightness_key: 0x81,
     start_with_windows: false,
   },
   games: [
@@ -92,6 +93,8 @@ const s: Snapshot = {
   running_game: null,
   active_profile: "desktop",
   overrides: { preset: null, fans: false, lighting: false, turbo: false },
+  recording_key: false,
+  brightness_key_name: "F18",
   activity: [],
 };
 
@@ -106,6 +109,9 @@ const emit = () => {
   const copy = structuredClone(s);
   listeners.forEach((f) => f(copy));
 };
+
+const keyName = (vk: number) =>
+  vk >= 0x70 && vk <= 0x87 ? `F${vk - 0x6f}` : (vk >= 0x30 && vk <= 0x39) || (vk >= 0x41 && vk <= 0x5a) ? String.fromCharCode(vk) : vk === 0x1b ? "Esc" : `Key 0x${vk.toString(16).toUpperCase().padStart(2, "0")}`;
 
 const sensorFor = (id: number) => (id === 0x33 ? 6 : 1);
 
@@ -249,6 +255,14 @@ export const mock = {
       case "rescan_games":
         log(`Game library: ${s.games.length} games found`);
         break;
+      case "record_key":
+        s.recording_key = a.on;
+        break;
+      case "set_brightness_key":
+        s.settings.brightness_key = a.vk;
+        s.brightness_key_name = keyName(a.vk);
+        s.recording_key = false;
+        break;
       case "set_app_options":
         s.settings.close_to_tray = a.closeToTray;
         s.settings.start_with_windows = a.startWithWindows;
@@ -259,6 +273,20 @@ export const mock = {
     syncPreset();
     setTimeout(emit, 0);
     return undefined;
+  },
+  /** Dev helper: pretend a key was pressed (same rules as the engine). */
+  key(vk: number) {
+    if (s.recording_key) {
+      s.recording_key = false;
+      if (vk !== 0x1b) { s.settings.brightness_key = vk; s.brightness_key_name = keyName(vk); log(`Brightness key set to ${keyName(vk)}`); }
+      else log("Brightness key unchanged");
+    } else if (vk === s.settings.brightness_key) {
+      const g = s.running_game ? [s.running_game, "*"].map((k) => s.settings.games[k]).find((p) => p?.enabled && p.lighting) : undefined;
+      const l = g?.lighting ?? s.settings.desktop.lighting;
+      l.brightness = [50, 100].find((x) => x > l.brightness) ?? 0;
+      log(`Lighting brightness ${l.brightness}%`);
+    } else return;
+    emit();
   },
   /** Dev helper: pretend a game started. */
   run(id: string | null) {

@@ -64,6 +64,8 @@ export interface Settings {
   kill_awcc: boolean;
   close_to_tray: boolean;
   start_with_windows: boolean;
+  /** Virtual key that steps the lighting brightness; 0x81 (F18) is Fn+F7 on Alienware */
+  brightness_key: number;
 }
 
 export interface Game {
@@ -110,6 +112,8 @@ export interface Snapshot {
   active_profile: string;
   /** What the running game's profiles change right now */
   overrides: { preset: number | null; fans: boolean; lighting: boolean; turbo: boolean };
+  recording_key: boolean;
+  brightness_key_name: string;
   activity: [number, string][];
 }
 
@@ -127,3 +131,6 @@ export const lightKey = (device: string, id: number) => `${device}/${id}`;
 
 /** Profile key applied to every library game, like AWCC's Global game profile */
 export const ALL_GAMES = "*";
+
+/** F18, what Fn+F7 sends on Alienware laptops */
+export const DEFAULT_BRIGHTNESS_KEY = 0x81;

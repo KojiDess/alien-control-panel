@@ -1,4 +1,5 @@
 import type { Snapshot } from "../types";
+import { DEFAULT_BRIGHTNESS_KEY } from "../types";
 import { api } from "../api";
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
@@ -29,6 +30,26 @@ export function SettingsPage({ snap }: { snap: Snapshot }) {
             <div className="desc">Alien Panel has to run for your fan settings to hold. Quit from the tray icon to hand the fans back to the BIOS</div>
           </div>
           <Switch label="Keep running when the window closes" checked={s.close_to_tray} onChange={(v) => act(api.setAppOptions(v, s.start_with_windows))} />
+        </div>
+        <div className="option">
+          <div className="text">
+            <div className="title">Brightness key</div>
+            <div className="desc">
+              {snap.recording_key
+                ? "Press the key you want, or Esc to cancel"
+                : <><kbd className="keycap">{snap.brightness_key_name}</kbd> Each press goes off, 50%, 100%. On most Alienware laptops this is Fn+F7</>}
+            </div>
+          </div>
+          <div className="inline">
+            {snap.recording_key ? (
+              <button className="btn" onClick={() => act(api.recordKey(false))}>Cancel</button>
+            ) : (
+              <>
+                {s.brightness_key !== DEFAULT_BRIGHTNESS_KEY && <button className="btn ghost" onClick={() => act(api.setBrightnessKey(DEFAULT_BRIGHTNESS_KEY))}>Reset</button>}
+                <button className="btn" onClick={() => act(api.recordKey(true))}>Change</button>
+              </>
+            )}
+          </div>
         </div>
       </section>
       <section className="card">
