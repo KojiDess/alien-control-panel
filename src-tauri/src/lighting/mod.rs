@@ -146,6 +146,19 @@ impl Lighting {
         Self { devices, last: None, simulated }
     }
 
+    /// Every light key, keyboard zones first (left to right by id), then the other lights
+    /// by id: the order animated effects travel in.
+    pub fn order(&self, s: &Settings) -> Vec<String> {
+        let mut all: Vec<(bool, u8, String)> = Vec::new();
+        for d in &self.devices {
+            for l in lights_of(d, s) {
+                all.push((!l.keyboard, l.id, light_key(&d.key, l.id)));
+            }
+        }
+        all.sort();
+        all.into_iter().map(|(.., k)| k).collect()
+    }
+
     pub fn views(&self, s: &Settings) -> Vec<DeviceView> {
         self.devices
             .iter()
@@ -283,6 +296,15 @@ fn group_by_color(colors: &[(u8, Rgb)]) -> Vec<(Rgb, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn order_puts_keyboard_first_left_to_right() {
+        let l = Lighting::discover(true, "Alienware m15 R6");
+        let o = l.order(&Settings::default());
+        let ids: Vec<&str> = o.iter().map(|k| k.rsplit('/').next().unwrap()).collect();
+        assert_eq!(ids, ["4", "5", "6", "7", "0", "1", "2", "3"]);
+        assert!(o[0].starts_with("187c:0550/"));
+    }
 
     #[test]
     fn next_brightness_steps() {

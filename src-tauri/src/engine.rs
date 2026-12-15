@@ -100,6 +100,9 @@ pub enum KeyAction {
 
 const VK_ESCAPE: u16 = 0x1B;
 
+/// About 30 frames a second for lighting effects.
+const FRAME: Duration = Duration::from_millis(33);
+
 /// How long Settings > Change waits for a key before giving up.
 pub const RECORD_WINDOW: Duration = Duration::from_secs(15);
 
@@ -266,6 +269,8 @@ struct Engine {
     preset_applied: Option<(String, u8)>,
     /// When Settings > Change started waiting for a key.
     recording_since: Option<Instant>,
+    /// Clock for lighting effects.
+    started: Instant,
 }
 
 impl Engine {
@@ -342,6 +347,7 @@ impl Engine {
             preset_saved: None,
             preset_applied: None,
             recording_since: None,
+            started: Instant::now(),
         }
     }
 
@@ -385,9 +391,18 @@ impl Engine {
         }
         let mut next = Instant::now();
         let mut slow = Instant::now();
+        let mut next_frame = Instant::now();
         loop {
-            let wait = next.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(wait) {
+            // While an effect plays, frames run on their own fixed deadline, so a stream of
+            // commands (every keystroke comes through here) can't stall the animation.
+            let light = self.active().light;
+            let animating = crate::lighting::effects::animated(&light);
+            if animating && Instant::now() >= next_frame {
+                self.show(&light);
+                next_frame = Instant::now() + FRAME;
+            }
+            let deadline = if animating { next.min(next_frame) } else { next };
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok((Cmd::KeyPressed(vk), _)) => {
                     // Every key on the machine comes through here: only publish on a change.
                     if self.key_pressed(vk) {
@@ -412,6 +427,9 @@ impl Engine {
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
+            if Instant::now() < next {
+                continue; // woke for an animation frame: drawn at the top of the loop
+            }
             next = Instant::now() + Duration::from_secs(1);
             if self.recording_since.is_some() && !recording_live(self.recording_since, Instant::now()) {
                 self.recording_since = None;
@@ -430,7 +448,7 @@ impl Engine {
                 t.ctl.tick(t.dev.as_mut(), &a.fans);
             }
             self.apply_preset(a.over.preset, &a.who);
-            self.lighting.apply(&a.light, &self.settings, false);
+            self.show(&a.light);
             self.turbo.set(a.boost);
             self.publish(&snap, &on_tick);
         }
@@ -476,12 +494,24 @@ impl Engine {
                 let b = l.brightness;
                 self.save();
                 let light = self.active().light;
-                self.lighting.apply(&light, &self.settings, false);
+                self.show(&light);
                 activity::push(format!("Lighting brightness {b}%"));
             }
             KeyAction::Ignore => return false,
         }
         true
+    }
+
+    /// Send a lighting setting: as is when static, or the current frame of its effect.
+    fn show(&mut self, light: &LightingSetting) {
+        if crate::lighting::effects::animated(light) {
+            let order = self.lighting.order(&self.settings);
+            let t = self.started.elapsed().as_millis() as u64;
+            let f = crate::lighting::effects::frame(light, &order, t);
+            self.lighting.apply(&f, &self.settings, false);
+        } else {
+            self.lighting.apply(light, &self.settings, false);
+        }
     }
 
     fn save(&self) {
@@ -527,7 +557,7 @@ impl Engine {
                 self.settings.desktop.lighting = l;
                 self.save();
                 let light = self.active().light;
-                self.lighting.apply(&light, &self.settings, false);
+                self.show(&light);
             }
             Cmd::SetLightMeta(key, meta) => {
                 self.settings.light_meta.insert(key, meta);
@@ -548,7 +578,7 @@ impl Engine {
                 self.save();
                 self.tick_fans();
                 let a = self.active();
-                self.lighting.apply(&a.light, &self.settings, false);
+                self.show(&a.light);
                 self.turbo.set(a.boost);
             }
             Cmd::AddGame(exe) => {
