@@ -1,4 +1,5 @@
 pub mod autostart;
+pub mod hotkey;
 pub mod killswitch;
 pub mod turbo;
 
