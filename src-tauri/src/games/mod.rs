@@ -212,6 +212,12 @@ pub fn running(games: &[Game], sys: &System) -> Option<String> {
         .values()
         .filter_map(|p| p.exe().map(|e| e.to_string_lossy().to_lowercase()))
         .collect();
+    running_in(games, &exes)
+}
+
+/// The library game one of these (lowercased) executable paths belongs to; the deepest
+/// install folder wins when folders nest.
+pub fn running_in(games: &[Game], exes: &[String]) -> Option<String> {
     games
         .iter()
         .filter(|g| {
@@ -228,6 +234,22 @@ pub fn running(games: &[Game], sys: &System) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_games_on_any_drive() {
+        let g = |id: &str, dir: &str| game(id.into(), id.into(), "Steam", PathBuf::from(dir), None, None);
+        let games = vec![
+            g("steam:2483190", r"C:\Program Files (x86)\Steam\steamapps\common\ForzaHorizon6"),
+            g("steam:1", r"D:\SteamLibrary\steamapps\common\Game"),
+            g("steam:2", r"D:\SteamLibrary\steamapps\common\Game\Sub"),
+        ];
+        let run = |p: &str| running_in(&games, &[p.to_lowercase()]);
+        assert_eq!(run(r"C:\Program Files (x86)\Steam\steamapps\common\ForzaHorizon6\ForzaHorizon6.exe"), Some("steam:2483190".into()));
+        assert_eq!(run(r"D:\SteamLibrary\steamapps\common\Game\bin\game.exe"), Some("steam:1".into()));
+        assert_eq!(run(r"D:\SteamLibrary\steamapps\common\Game\Sub\x.exe"), Some("steam:2".into()));
+        assert_eq!(run(r"D:\SteamLibrary\steamapps\common\GameTwo\x.exe"), None, "no prefix match on sibling folder");
+        assert_eq!(run(r"C:\Windows\explorer.exe"), None);
+    }
 
     #[test]
     fn finds_current_and_old_steam_art() {

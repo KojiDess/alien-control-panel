@@ -28,7 +28,7 @@ function Thumb({ game }: { game: Game }) {
   return src ? <img className="thumb" src={src} alt="" /> : <span className="thumb">{initials(game.name)}</span>;
 }
 
-const emptyProfile = (): GameProfile => ({ enabled: true, thermal: null, fans: null, lighting: null, turbo_off: null });
+const emptyProfile = (): GameProfile => ({ enabled: true, thermal: null, fans: null, lighting: null, turbo: null });
 
 /** Editor for one game's profile, or for the All games profile when `game` is undefined. */
 function Detail({ game, snap }: { game?: Game; snap: Snapshot }) {
@@ -143,13 +143,13 @@ function Detail({ game, snap }: { game?: Game; snap: Snapshot }) {
             <div className="override-head">
               <div className="text">
                 <div style={{ fontWeight: 500 }}>Turbo Boost</div>
-                <div className="hint">Off keeps the CPU cooler and the fans quieter, at some speed cost</div>
+                <div className="hint">Aggressive boosts the CPU harder for games. Off keeps it cooler and the fans quieter, at some speed cost</div>
               </div>
               <Segmented
                 label="Turbo Boost"
-                value={p.turbo_off == null ? "same" : p.turbo_off ? "off" : "on"}
-                options={[{ value: "same", label: `As ${below}` }, { value: "on", label: "On" }, { value: "off", label: "Off" }]}
-                onChange={(v) => setP({ ...p, turbo_off: v === "same" ? null : v === "off" })}
+                value={p.turbo ?? "same"}
+                options={[{ value: "same", label: `As ${below}` }, { value: "normal", label: "Normal" }, { value: "aggressive", label: "Aggressive" }, { value: "off", label: "Off" }]}
+                onChange={(v) => setP({ ...p, turbo: v === "same" ? null : v })}
               />
             </div>
           </div>

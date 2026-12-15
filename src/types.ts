@@ -37,13 +37,16 @@ export interface Profile {
   turbo_off: boolean;
 }
 
+export type Boost = "normal" | "off" | "aggressive";
+
 export interface GameProfile {
   enabled: boolean;
   /** Thermal preset id used while the game runs; null = as the layer below */
   thermal: number | null;
   fans: Record<string, FanSetting> | null;
   lighting: LightingSetting | null;
-  turbo_off: boolean | null;
+  /** Turbo Boost mode while the game runs; null = as the layer below */
+  turbo: Boost | null;
 }
 
 export interface LightMeta {
@@ -99,7 +102,7 @@ export interface Snapshot {
   failsafe: boolean;
   in_control: boolean;
   kill: { active: boolean; kills: number; agents: string[]; services: string[] };
-  turbo: { off: boolean; original: string | null };
+  turbo: { off: boolean; mode: Boost; original: string | null };
   lighting: DeviceView[];
   settings: Settings;
   games: Game[];

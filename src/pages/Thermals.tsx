@@ -163,7 +163,7 @@ export function Thermals({ snap }: { snap: Snapshot }) {
             <div className="text">
               <div className="title">Turbo Boost off</div>
               <div className="desc">Keeps the CPU at its base clock. Much less heat, so the fans can stay low. Applies to the active power plan</div>
-              <div className="desc">{snap.turbo.off ? "Off now" : `On · ${snap.turbo.original ?? "Windows default"}`}{game && snap.overrides.turbo ? ` · set by ${game.name}` : ""}</div>
+              <div className="desc">{snap.turbo.mode === "off" ? "Off now" : snap.turbo.mode === "aggressive" ? "Aggressive now" : `On · ${snap.turbo.original ?? "Windows default"}`}{game && snap.overrides.turbo ? ` · set by ${game.name}` : ""}</div>
             </div>
             <Switch label="Turbo Boost off" checked={snap.settings.desktop.turbo_off} onChange={(off) => act(api.setTurboOff(off))} />
           </div>

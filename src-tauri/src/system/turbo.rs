@@ -1,9 +1,10 @@
-//! Turbo Boost on/off through the hidden "Processor performance boost mode" power setting
+//! Turbo Boost mode (off, aggressive, or the plan's own) through the hidden "Processor performance boost mode" power setting
 //! of the active power plan (plugged in and on battery). Original values are journaled and
 //! restored on switch-off, on exit, or on the next launch after a crash.
 
 use super::{read_journal, remove_journal, write_journal};
 use crate::activity;
+use crate::settings::Boost;
 use anyhow::{bail, Result};
 use serde_json::json;
 
@@ -116,9 +117,19 @@ pub fn mode_name(v: u32) -> &'static str {
 }
 
 pub struct Turbo {
-    pub off: bool,
+    /// What Alien Panel is holding the boost mode at right now.
+    pub mode: Boost,
     pub original: Option<String>,
     simulated: bool,
+}
+
+/// Power-plan value to hold for a mode; None = leave the plan's own value.
+fn target(mode: Boost) -> Option<u32> {
+    match mode {
+        Boost::Normal => None,
+        Boost::Off => Some(0),
+        Boost::Aggressive => Some(2),
+    }
 }
 
 impl Turbo {
@@ -128,12 +139,12 @@ impl Turbo {
             restore();
         }
         let original = if simulated { Some("Aggressive".into()) } else { active_scheme().and_then(read).ok().map(|(ac, _)| mode_name(ac).to_string()) };
-        Self { off: false, original, simulated }
+        Self { mode: Boost::Normal, original, simulated }
     }
 
-    /// Turbo off on the active plan, journaling that plan's original values first. Returns
-    /// true if a change had to be made (used to detect something turning turbo back on).
-    fn apply(&self) -> Result<bool> {
+    /// Hold `value` on the active plan, journaling that plan's original values first. Returns
+    /// true if a change had to be made (used to detect something else changing it back).
+    fn apply(&self, value: u32) -> Result<bool> {
         let scheme = active_scheme()?;
         let mut j = match read_journal(JOURNAL) {
             Some(serde_json::Value::Object(m)) => m,
@@ -145,39 +156,44 @@ impl Turbo {
             j.insert(key, json!([ac, dc]));
             write_journal(JOURNAL, &serde_json::Value::Object(j))?;
         }
-        if read(scheme)? != (0, 0) {
-            write(scheme, 0, 0)?;
+        if read(scheme)? != (value, value) {
+            write(scheme, value, value)?;
             return Ok(true);
         }
         Ok(false)
     }
 
-    pub fn set_off(&mut self, off: bool) {
-        if off == self.off {
+    pub fn set(&mut self, mode: Boost) {
+        if mode == self.mode {
             return;
         }
-        if off {
-            if !self.simulated {
-                if let Err(e) = self.apply() {
-                    activity::push(format!("Couldn't turn Turbo Boost off: {e}"));
-                    return;
+        match target(mode) {
+            Some(v) => {
+                if !self.simulated {
+                    if let Err(e) = self.apply(v) {
+                        activity::push(format!("Couldn't set Turbo Boost to {}: {e}", mode_name(v)));
+                        return;
+                    }
                 }
+                activity::push(match mode {
+                    Boost::Off => "Turbo Boost off: the CPU stays at its base clock".to_string(),
+                    _ => format!("Turbo Boost set to {}", mode_name(v)),
+                });
             }
-            self.off = true;
-            activity::push("Turbo Boost off: the CPU stays at its base clock");
-        } else {
-            self.off = false;
-            if !self.simulated {
-                restore();
+            None => {
+                if !self.simulated {
+                    restore();
+                }
+                activity::push(format!("Turbo Boost back to normal ({})", self.original.as_deref().unwrap_or("original setting")));
             }
-            activity::push(format!("Turbo Boost back on ({})", self.original.as_deref().unwrap_or("original setting")));
         }
+        self.mode = mode;
     }
 
     pub fn tick(&mut self) {
-        if self.off && !self.simulated {
-            if let Ok(true) = self.apply() {
-                activity::push("Turbo Boost was turned back on by something else, turned it off again");
+        if let (Some(v), false) = (target(self.mode), self.simulated) {
+            if let Ok(true) = self.apply(v) {
+                activity::push(format!("Turbo Boost was changed by something else, set it back to {}", mode_name(v)));
             }
         }
     }

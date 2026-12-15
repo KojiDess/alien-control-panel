@@ -4,7 +4,7 @@
 use crate::activity;
 use crate::games::{self, Game};
 use crate::lighting::{DeviceView, Lighting};
-use crate::settings::{fan_map, FanSetting, GameProfile, LightMeta, LightingSetting, ManualGame, Settings, Store, ALL_GAMES};
+use crate::settings::{fan_map, FanSetting, GameProfile, LightMeta, LightingSetting, ManualGame, Settings, Store, ALL_GAMES, Boost};
 use crate::system::{autostart, killswitch::KillSwitch, turbo::Turbo};
 use crate::thermal::controller::{Controller, FanState, SensorState};
 use crate::thermal::{self, discover, profile_name, sim::SimBackend, ThermalBackend};
@@ -50,6 +50,8 @@ pub struct KillView {
 #[derive(Serialize, Clone, Default)]
 pub struct TurboView {
     pub off: bool,
+    /// "normal", "off" or "aggressive": what is held right now
+    pub mode: Boost,
     pub original: Option<String>,
 }
 
@@ -66,7 +68,7 @@ pub struct Overrides {
 pub struct Active {
     pub fans: HashMap<u8, FanSetting>,
     pub light: LightingSetting,
-    pub turbo_off: bool,
+    pub boost: Boost,
     pub who: String,
     pub over: Overrides,
 }
@@ -76,7 +78,7 @@ pub fn layer(settings: &Settings, running: Option<&str>) -> Active {
     let mut a = Active {
         fans: fan_map(&d.fans),
         light: d.lighting.clone(),
-        turbo_off: d.turbo_off,
+        boost: if d.turbo_off { Boost::Off } else { Boost::Normal },
         who: "desktop".into(),
         over: Overrides::default(),
     };
@@ -97,8 +99,8 @@ pub fn layer(settings: &Settings, running: Option<&str>) -> Active {
             a.light = l.clone();
             a.over.lighting = true;
         }
-        if let Some(t) = g.turbo_off {
-            a.turbo_off = t;
+        if let Some(t) = g.turbo {
+            a.boost = t;
             a.over.turbo = true;
         }
         a.who = id.to_string();
@@ -236,7 +238,17 @@ impl Engine {
             Thermal { dev, ctl }
         });
         let store = Store::new(simulated);
-        let settings = store.load();
+        let mut settings = store.load();
+        let profiles = thermal.as_ref().map(|t| t.ctl.profiles.clone()).unwrap_or_default();
+        if crate::settings::migrate(&mut settings, &profiles) {
+            store.save(&settings);
+            if let Some(all) = settings.games.get(ALL_GAMES) {
+                activity::push(format!(
+                    "All games profile: {} and aggressive Turbo while any game runs",
+                    all.thermal.map(profile_name).unwrap_or_else(|| "BIOS fans".into())
+                ));
+            }
+        }
         let lighting = Lighting::discover(simulated, &model);
         let mut sys = System::new();
         refresh_processes(&mut sys);
@@ -336,7 +348,7 @@ impl Engine {
             }
             self.apply_preset(a.over.preset, &a.who);
             self.lighting.apply(&a.light, &self.settings, false);
-            self.turbo.set_off(a.turbo_off);
+            self.turbo.set(a.boost);
             self.publish(&snap, &on_tick);
         }
     }
@@ -398,8 +410,8 @@ impl Engine {
             Cmd::SetTurboOff(off) => {
                 self.settings.desktop.turbo_off = off;
                 self.save();
-                let t = self.active().turbo_off;
-                self.turbo.set_off(t);
+                let t = self.active().boost;
+                self.turbo.set(t);
             }
             Cmd::SetLighting(l) => {
                 self.settings.desktop.lighting = l;
@@ -427,7 +439,7 @@ impl Engine {
                 self.tick_fans();
                 let a = self.active();
                 self.lighting.apply(&a.light, &self.settings, false);
-                self.turbo.set_off(a.turbo_off);
+                self.turbo.set(a.boost);
             }
             Cmd::AddGame(exe) => {
                 let path = std::path::Path::new(&exe);
@@ -483,7 +495,7 @@ impl Engine {
             t.ctl.release(t.dev.as_mut());
         }
         self.kill.disable();
-        self.turbo.set_off(false);
+        self.turbo.set(Boost::Normal);
         self.save();
     }
 
@@ -519,7 +531,7 @@ impl Engine {
                 agents: crate::system::killswitch::running_agents(&self.sys),
                 services: KillSwitch::installed_services().iter().map(|s| s.to_string()).collect(),
             },
-            turbo: TurboView { off: self.turbo.off, original: self.turbo.original.clone() },
+            turbo: TurboView { off: self.turbo.mode == Boost::Off, mode: self.turbo.mode, original: self.turbo.original.clone() },
             lighting: self.lighting.views(&self.settings),
             settings: self.settings.clone(),
             games: self.games.clone(),
@@ -578,12 +590,12 @@ mod layer_tests {
     #[test]
     fn game_profile_beats_all_games() {
         let mut s = settings();
-        s.games.insert(ALL_GAMES.into(), GameProfile { enabled: true, thermal: Some(0xA1), turbo_off: Some(true), ..Default::default() });
+        s.games.insert(ALL_GAMES.into(), GameProfile { enabled: true, thermal: Some(0xA1), turbo: Some(Boost::Aggressive), ..Default::default() });
         s.games.insert("steam:1".into(), GameProfile { enabled: true, thermal: Some(0xA4), ..Default::default() });
         s.games.insert("steam:2".into(), GameProfile { enabled: true, fans: Some(manual()), ..Default::default() });
         let a = layer(&s, Some("steam:1"));
         assert_eq!(a.over.preset, Some(0xA4));
-        assert!(a.turbo_off && a.over.turbo);
+        assert!(a.boost == Boost::Aggressive && a.over.turbo);
         let b = layer(&s, Some("steam:2"));
         assert_eq!(b.over.preset, None);
         assert!(b.over.fans);

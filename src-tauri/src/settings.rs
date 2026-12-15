@@ -60,6 +60,17 @@ pub struct Profile {
     pub turbo_off: bool,
 }
 
+/// Processor boost mode while a profile is active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Boost {
+    /// Whatever the power plan had before Alien Panel touched it.
+    #[default]
+    Normal,
+    Off,
+    Aggressive,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct GameProfile {
@@ -70,6 +81,9 @@ pub struct GameProfile {
     pub thermal: Option<u8>,
     pub fans: Option<BTreeMap<String, FanSetting>>,
     pub lighting: Option<LightingSetting>,
+    pub turbo: Option<Boost>,
+    /// Pre-0.1.4 field, read once and folded into `turbo`.
+    #[serde(skip_serializing)]
     pub turbo_off: Option<bool>,
 }
 
@@ -121,6 +135,33 @@ impl Default for Settings {
 
 /// Key of the profile applied to every library game (AWCC's "Global game profile").
 pub const ALL_GAMES: &str = "*";
+
+/// Preset that "Performance" means on this machine (new or legacy id).
+pub fn performance_id(profiles: &[u8]) -> Option<u8> {
+    [0xA1, 0x98].into_iter().find(|p| profiles.contains(p))
+}
+
+/// Every game gets Performance and aggressive Turbo unless the user set up All games
+/// themselves. Older settings move their per-game turbo on/off to the new field.
+/// Returns true if anything changed.
+pub fn migrate(s: &mut Settings, profiles: &[u8]) -> bool {
+    let mut changed = false;
+    for g in s.games.values_mut() {
+        if let Some(off) = g.turbo_off.take() {
+            g.turbo = g.turbo.or(Some(if off { Boost::Off } else { Boost::Normal }));
+            changed = true;
+        }
+    }
+    // Without a thermal interface this launch (not elevated, say) wait for one that has it.
+    if !s.games.contains_key(ALL_GAMES) && !profiles.is_empty() {
+        s.games.insert(
+            ALL_GAMES.into(),
+            GameProfile { enabled: true, thermal: performance_id(profiles), turbo: Some(Boost::Aggressive), ..Default::default() },
+        );
+        changed = true;
+    }
+    changed
+}
 
 pub fn fan_map(m: &BTreeMap<String, FanSetting>) -> HashMap<u8, FanSetting> {
     m.iter().filter_map(|(k, v)| k.parse::<u8>().ok().map(|id| (id, v.clone()))).collect()
@@ -184,5 +225,53 @@ mod tests {
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
         assert_eq!(fan_map(&back.desktop.fans)[&50].mode, FanMode::Curve);
+    }
+}
+
+#[cfg(test)]
+mod migrate_tests {
+    use super::*;
+
+    #[test]
+    fn new_install_gets_performance_and_aggressive_for_all_games() {
+        let mut s = Settings::default();
+        assert!(migrate(&mut s, &[0xA3, 0xA0, 0xA1, 0x00]));
+        let all = &s.games[ALL_GAMES];
+        assert!(all.enabled);
+        assert_eq!(all.thermal, Some(0xA1));
+        assert_eq!(all.turbo, Some(Boost::Aggressive));
+        assert!(!migrate(&mut s, &[0xA1]), "second run changes nothing");
+    }
+
+    #[test]
+    fn legacy_machine_uses_legacy_performance_id() {
+        let mut s = Settings::default();
+        migrate(&mut s, &[0x96, 0x97, 0x98, 0x00]);
+        assert_eq!(s.games[ALL_GAMES].thermal, Some(0x98));
+    }
+
+    #[test]
+    fn waits_for_a_thermal_interface() {
+        let mut s = Settings::default();
+        assert!(!migrate(&mut s, &[]));
+        assert!(!s.games.contains_key(ALL_GAMES));
+    }
+
+    #[test]
+    fn keeps_a_user_all_games_profile() {
+        let mut s = Settings::default();
+        s.games.insert(ALL_GAMES.into(), GameProfile { enabled: false, ..Default::default() });
+        migrate(&mut s, &[0xA1]);
+        assert!(!s.games[ALL_GAMES].enabled);
+    }
+
+    #[test]
+    fn old_turbo_off_field_moves_to_turbo() {
+        let json = r#"{"games":{"steam:1":{"enabled":true,"turbo_off":true},"steam:2":{"enabled":true,"turbo_off":false}}}"#;
+        let mut s: Settings = serde_json::from_str(json).unwrap();
+        migrate(&mut s, &[0xA1]);
+        assert_eq!(s.games["steam:1"].turbo, Some(Boost::Off));
+        assert_eq!(s.games["steam:2"].turbo, Some(Boost::Normal));
+        assert!(!serde_json::to_string(&s.games).unwrap().contains("turbo_off"));
     }
 }

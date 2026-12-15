@@ -1,6 +1,6 @@
 // Browser-only stand-in for the Rust engine, so the UI can be developed and previewed
 // without Tauri or Alienware hardware. Never used inside the app.
-import type { FanSetting, FanState, Snapshot } from "./types";
+import type { FanSetting, FanState, Snapshot, Boost } from "./types";
 
 const now = () => Date.now();
 
@@ -41,7 +41,7 @@ const s: Snapshot = {
   failsafe: false,
   in_control: false,
   kill: { active: false, kills: 0, agents: ["AWCC.SCSubAgent.exe", "AWPerformance.UCSubAgent.exe"], services: ["DellTechHub"] },
-  turbo: { off: false, original: "Aggressive" },
+  turbo: { off: false, mode: "normal", original: "Aggressive" },
   lighting: [
     {
       key: "187c:0550", name: "Lighting controller", api: "V4", mapped: true,
@@ -70,8 +70,8 @@ const s: Snapshot = {
       turbo_off: false,
     },
     games: {
-      "steam:1091500": { enabled: true, thermal: null, fans: { "50": { mode: "fixed", target: 80, curve: [], sensor: null } }, lighting: { brightness: 100, colors: { "187c:0550/4": "#f2e14c", "187c:0550/5": "#f2e14c", "187c:0550/6": "#f2e14c", "187c:0550/7": "#f2e14c" } }, turbo_off: null },
-      "*": { enabled: true, thermal: 0xa1, fans: null, lighting: null, turbo_off: null },
+      "steam:1091500": { enabled: true, thermal: null, fans: { "50": { mode: "fixed", target: 80, curve: [], sensor: null } }, lighting: { brightness: 100, colors: { "187c:0550/4": "#f2e14c", "187c:0550/5": "#f2e14c", "187c:0550/6": "#f2e14c", "187c:0550/7": "#f2e14c" } }, turbo: null },
+      "*": { enabled: true, thermal: 0xa1, fans: null, lighting: null, turbo: "aggressive" },
     },
     manual_games: [],
     hidden_games: [],
@@ -112,7 +112,7 @@ const sensorFor = (id: number) => (id === 0x33 ? 6 : 1);
 /** Desktop, then All games, then the running game's own profile (same as the engine). */
 function layer() {
   const d = s.settings.desktop;
-  const a = { fans: d.fans, who: "desktop", over: { preset: null as number | null, fans: false, lighting: false, turbo: false } };
+  const a = { fans: d.fans, boost: (d.turbo_off ? "off" : "normal") as Boost, who: "desktop", over: { preset: null as number | null, fans: false, lighting: false, turbo: false } };
   if (!s.running_game) return a;
   for (const key of ["*", s.running_game]) {
     const g = s.settings.games[key];
@@ -120,7 +120,7 @@ function layer() {
     if (g.fans) { a.fans = g.fans; a.over.fans = true; a.over.preset = null; }
     else if (g.thermal != null) { a.fans = {}; a.over.fans = false; a.over.preset = g.thermal; }
     if (g.lighting) a.over.lighting = true;
-    if (g.turbo_off != null) a.over.turbo = true;
+    if (g.turbo != null) { a.boost = g.turbo; a.over.turbo = true; }
     a.who = s.running_game;
   }
   return a;
@@ -136,6 +136,8 @@ function syncPreset() {
   const a = layer();
   s.active_profile = a.who;
   s.overrides = a.over;
+  if (s.turbo.mode !== a.boost) log(a.boost === "aggressive" ? "Turbo Boost set to Aggressive" : a.boost === "off" ? "Turbo Boost off" : "Turbo Boost back to normal");
+  s.turbo = { ...s.turbo, mode: a.boost, off: a.boost === "off" };
   const want = a.over.preset;
   if (want == null) {
     presetApplied = null;
@@ -211,7 +213,7 @@ export const mock = {
         break;
       case "set_turbo_off":
         s.settings.desktop.turbo_off = a.off;
-        s.turbo.off = a.off;
+        syncPreset();
         log(a.off ? "Turbo Boost off: the CPU stays at its base clock" : "Turbo Boost back on (Aggressive)");
         break;
       case "set_lighting":
