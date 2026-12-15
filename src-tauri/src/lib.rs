@@ -62,6 +62,14 @@ fn set_game_profile(e: State<EngineHandle>, id: String, profile: GameProfile) ->
     e.send(Cmd::SetGameProfile(id, profile))
 }
 #[tauri::command]
+fn record_key(e: State<EngineHandle>, on: bool) -> R {
+    e.send(Cmd::RecordKey(on))
+}
+#[tauri::command]
+fn set_brightness_key(e: State<EngineHandle>, vk: u16) -> R {
+    e.send(Cmd::SetBrightnessKey(vk))
+}
+#[tauri::command]
 fn add_game(e: State<EngineHandle>, exe: String) -> R {
     e.send(Cmd::AddGame(exe))
 }
@@ -122,6 +130,8 @@ pub fn run() {
             let engine = engine::spawn(move |s| {
                 let _ = handle.emit("snapshot", s);
             });
+            let keys = engine.clone();
+            system::hotkey::spawn(move |vk| keys.post(Cmd::KeyPressed(vk)));
             app.manage(engine);
 
             let show = MenuItem::with_id(app, "show", "Open Alien Panel", true, None::<&str>)?;
@@ -180,6 +190,8 @@ pub fn run() {
             identify_light,
             set_game_profile,
             add_game,
+            record_key,
+            set_brightness_key,
             hide_game,
             rescan_games,
             set_app_options,

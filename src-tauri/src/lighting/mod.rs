@@ -75,6 +75,12 @@ fn generic_map(api: Api) -> Vec<LightInfo> {
     }
 }
 
+/// Brightness after one press of the brightness key: off → 50 → 100 → off; from a level
+/// between steps, the next step up.
+pub fn next_brightness(cur: u8) -> u8 {
+    [50, 100].into_iter().find(|s| *s > cur).unwrap_or(0)
+}
+
 pub fn parse_hex(s: &str) -> Option<Rgb> {
     let h = s.trim_start_matches('#');
     if h.len() != 6 {
@@ -276,6 +282,15 @@ fn group_by_color(colors: &[(u8, Rgb)]) -> Vec<(Rgb, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_brightness_steps() {
+        assert_eq!(next_brightness(0), 50);
+        assert_eq!(next_brightness(30), 50);
+        assert_eq!(next_brightness(50), 100);
+        assert_eq!(next_brightness(75), 100);
+        assert_eq!(next_brightness(100), 0);
+    }
 
     #[test]
     fn parses_colors() {

@@ -115,6 +115,8 @@ pub struct Settings {
     pub kill_awcc: bool,
     pub close_to_tray: bool,
     pub start_with_windows: bool,
+    /// Virtual key that steps the lighting brightness (F18 = Fn+F7 on Alienware laptops).
+    pub brightness_key: u16,
 }
 
 impl Default for Settings {
@@ -129,6 +131,7 @@ impl Default for Settings {
             kill_awcc: false,
             close_to_tray: true,
             start_with_windows: false,
+            brightness_key: 0x81,
         }
     }
 }

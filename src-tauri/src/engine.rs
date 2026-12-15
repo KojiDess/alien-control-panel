@@ -30,6 +30,11 @@ pub enum Cmd {
     HideGame(String, bool),
     Rescan,
     SetAppOptions { close_to_tray: bool, start_with_windows: bool },
+    /// From the key listener, once per press.
+    KeyPressed(u16),
+    /// Start (true) or cancel (false) recording a new brightness key.
+    RecordKey(bool),
+    SetBrightnessKey(u16),
     Shutdown,
 }
 
@@ -71,6 +76,46 @@ pub struct Active {
     pub boost: Boost,
     pub who: String,
     pub over: Overrides,
+}
+
+/// The lighting setting on show right now, which the brightness key changes: the running
+/// game's own, else the All games one, else Desktop (same order as `layer`).
+pub fn shown_lighting<'a>(s: &'a mut Settings, running: Option<&str>) -> &'a mut LightingSetting {
+    let key = running
+        .and_then(|id| [id, ALL_GAMES].into_iter().find(|k| s.games.get(*k).is_some_and(|g| g.enabled && g.lighting.is_some())))
+        .map(str::to_string);
+    match key.and_then(|k| s.games.get_mut(&k)).and_then(|g| g.lighting.as_mut()) {
+        Some(l) => l,
+        None => &mut s.desktop.lighting,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    Recorded,
+    Cancelled,
+    Cycle,
+    Ignore,
+}
+
+const VK_ESCAPE: u16 = 0x1B;
+
+/// What a key press does: while recording, it becomes the brightness key (Esc cancels);
+/// otherwise the brightness key steps the brightness and every other key is ignored.
+pub fn on_key(recording: &mut bool, key: &mut u16, vk: u16) -> KeyAction {
+    if *recording {
+        *recording = false;
+        if vk == VK_ESCAPE {
+            return KeyAction::Cancelled;
+        }
+        *key = vk;
+        return KeyAction::Recorded;
+    }
+    if vk == *key {
+        KeyAction::Cycle
+    } else {
+        KeyAction::Ignore
+    }
 }
 
 pub fn layer(settings: &Settings, running: Option<&str>) -> Active {
@@ -130,6 +175,8 @@ pub struct Snapshot {
     /// "desktop" or the id of the game whose profile is applied
     pub active_profile: String,
     pub overrides: Overrides,
+    pub recording_key: bool,
+    pub brightness_key_name: String,
     pub activity: Vec<(u64, String)>,
 }
 
@@ -146,6 +193,12 @@ impl EngineHandle {
         let (rtx, rrx) = channel();
         self.tx.send((cmd, rtx)).map_err(|_| "engine stopped".to_string())?;
         rrx.recv_timeout(Duration::from_secs(20)).map_err(|_| "engine did not answer".to_string())?
+    }
+
+    /// Send without waiting for the answer (key presses must not stall the listener).
+    pub fn post(&self, cmd: Cmd) {
+        let (rtx, _) = channel();
+        let _ = self.tx.send((cmd, rtx));
     }
 }
 
@@ -195,6 +248,7 @@ struct Engine {
     preset_saved: Option<u8>,
     /// (game, preset) already applied, so a manual change during the game is left alone.
     preset_applied: Option<(String, u8)>,
+    recording_key: bool,
 }
 
 impl Engine {
@@ -270,6 +324,7 @@ impl Engine {
             running_game: None,
             preset_saved: None,
             preset_applied: None,
+            recording_key: false,
         }
     }
 
@@ -316,6 +371,13 @@ impl Engine {
         loop {
             let wait = next.saturating_duration_since(Instant::now());
             match rx.recv_timeout(wait) {
+                Ok((Cmd::KeyPressed(vk), _)) => {
+                    // Every key on the machine comes through here: only publish on a change.
+                    if self.key_pressed(vk) {
+                        self.publish(&snap, &on_tick);
+                    }
+                    continue;
+                }
                 Ok((Cmd::Shutdown, reply)) => {
                     self.shutdown();
                     let _ = reply.send(Ok(()));
@@ -372,6 +434,28 @@ impl Engine {
             }
             self.running_game = now;
         }
+    }
+
+    fn key_pressed(&mut self, vk: u16) -> bool {
+        match on_key(&mut self.recording_key, &mut self.settings.brightness_key, vk) {
+            KeyAction::Recorded => {
+                self.save();
+                activity::push(format!("Brightness key set to {}", crate::system::hotkey::key_name(vk)));
+            }
+            KeyAction::Cancelled => activity::push("Brightness key unchanged"),
+            KeyAction::Cycle => {
+                let running = self.running_game.clone();
+                let l = shown_lighting(&mut self.settings, running.as_deref());
+                l.brightness = crate::lighting::next_brightness(l.brightness);
+                let b = l.brightness;
+                self.save();
+                let light = self.active().light;
+                self.lighting.apply(&light, &self.settings, false);
+                activity::push(format!("Lighting brightness {b}%"));
+            }
+            KeyAction::Ignore => return false,
+        }
+        true
     }
 
     fn save(&self) {
@@ -477,6 +561,16 @@ impl Engine {
                 self.settings.start_with_windows = start_with_windows;
                 self.save();
             }
+            Cmd::RecordKey(on) => self.recording_key = on,
+            Cmd::SetBrightnessKey(vk) => {
+                self.settings.brightness_key = vk;
+                self.recording_key = false;
+                self.save();
+                activity::push(format!("Brightness key set to {}", crate::system::hotkey::key_name(vk)));
+            }
+            Cmd::KeyPressed(vk) => {
+                self.key_pressed(vk);
+            }
             Cmd::Shutdown => unreachable!(),
         }
         Ok(())
@@ -538,6 +632,8 @@ impl Engine {
             running_game: self.running_game.clone(),
             active_profile: who,
             overrides: over,
+            recording_key: self.recording_key,
+            brightness_key_name: crate::system::hotkey::key_name(self.settings.brightness_key),
             activity: activity::recent(40),
         };
         on_tick(&s);
@@ -556,6 +652,41 @@ mod layer_tests {
     use super::*;
     use crate::settings::FanMode;
     use std::collections::BTreeMap;
+
+    fn lit(b: u8) -> Option<LightingSetting> {
+        Some(LightingSetting { brightness: b, ..Default::default() })
+    }
+
+    #[test]
+    fn steps_the_lighting_in_use() {
+        let mut s = settings();
+        s.desktop.lighting.brightness = 10;
+        s.games.insert(ALL_GAMES.into(), GameProfile { enabled: true, lighting: lit(20), ..Default::default() });
+        s.games.insert("steam:own".into(), GameProfile { enabled: true, lighting: lit(30), ..Default::default() });
+        s.games.insert("steam:off".into(), GameProfile { enabled: false, lighting: lit(40), ..Default::default() });
+        assert_eq!(shown_lighting(&mut s, None).brightness, 10);
+        assert_eq!(shown_lighting(&mut s, Some("steam:plain")).brightness, 20);
+        assert_eq!(shown_lighting(&mut s, Some("steam:own")).brightness, 30);
+        assert_eq!(shown_lighting(&mut s, Some("steam:off")).brightness, 20, "disabled profile falls through");
+        s.games.get_mut(ALL_GAMES).unwrap().enabled = false;
+        assert_eq!(shown_lighting(&mut s, Some("steam:plain")).brightness, 10);
+    }
+
+    #[test]
+    fn recording_takes_the_key_without_cycling() {
+        let (mut rec, mut key) = (true, 0x81u16);
+        assert_eq!(on_key(&mut rec, &mut key, 0x7B), KeyAction::Recorded);
+        assert_eq!((rec, key), (false, 0x7B));
+        assert_eq!(on_key(&mut rec, &mut key, 0x7B), KeyAction::Cycle);
+        assert_eq!(on_key(&mut rec, &mut key, 0x81), KeyAction::Ignore);
+    }
+
+    #[test]
+    fn escape_cancels_recording() {
+        let (mut rec, mut key) = (true, 0x81u16);
+        assert_eq!(on_key(&mut rec, &mut key, 0x1B), KeyAction::Cancelled);
+        assert_eq!((rec, key), (false, 0x81));
+    }
 
     fn manual() -> BTreeMap<String, FanSetting> {
         BTreeMap::from([("50".to_string(), FanSetting { mode: FanMode::Fixed, target: 25, ..Default::default() })])
