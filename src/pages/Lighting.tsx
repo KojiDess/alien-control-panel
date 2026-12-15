@@ -7,7 +7,7 @@ export function Lighting({ snap }: { snap: Snapshot }) {
   const act = useAct();
   const [draft, setDraft] = useDraft<LightingSetting>(snap.settings.desktop.lighting, (v) => act(api.setLighting(v)), 120);
   const game = snap.active_profile !== "desktop" ? snap.games.find((g) => g.id === snap.active_profile) : undefined;
-  const gameLight = game && snap.settings.games[game.id]?.lighting;
+  const gameLight = game && snap.overrides.lighting;
   return (
     <div className="page">
       <div className="page-head">

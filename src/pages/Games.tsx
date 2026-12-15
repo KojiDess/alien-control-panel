@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { EyeOff, FolderPlus, RefreshCw, Search } from "lucide-react";
+import { EyeOff, FolderPlus, Layers, RefreshCw, Search } from "lucide-react";
 import type { Game, GameProfile, Snapshot } from "../types";
-import { defaultFan } from "../types";
+import { ALL_GAMES, defaultFan } from "../types";
 import { api } from "../api";
 import { FanEditor } from "../components/FanEditor";
 import { LightingEditor } from "../components/LightingEditor";
@@ -28,42 +28,65 @@ function Thumb({ game }: { game: Game }) {
   return src ? <img className="thumb" src={src} alt="" /> : <span className="thumb">{initials(game.name)}</span>;
 }
 
-const emptyProfile = (): GameProfile => ({ enabled: true, fans: null, lighting: null, turbo_off: null });
+const emptyProfile = (): GameProfile => ({ enabled: true, thermal: null, fans: null, lighting: null, turbo_off: null });
 
-function Detail({ game, snap }: { game: Game; snap: Snapshot }) {
+/** Editor for one game's profile, or for the All games profile when `game` is undefined. */
+function Detail({ game, snap }: { game?: Game; snap: Snapshot }) {
   const act = useAct();
   const src = useImage(game);
-  const saved = snap.settings.games[game.id] ?? { ...emptyProfile(), enabled: false };
-  const [p, setP] = useDraft<GameProfile>(saved, (v) => act(api.setGameProfile(game.id, v)), 160);
-  const running = snap.running_game === game.id;
+  const id = game?.id ?? ALL_GAMES;
+  const saved = snap.settings.games[id] ?? { ...emptyProfile(), enabled: false };
+  const [p, setP] = useDraft<GameProfile>(saved, (v) => act(api.setGameProfile(id, v)), 160);
+  const running = game ? snap.running_game === game.id : snap.running_game != null;
   const desk = snap.settings.desktop;
+  const allOn = !!game && !!snap.settings.games[ALL_GAMES]?.enabled;
+  const below = allOn ? "All games" : "Desktop";
 
-  const fansOn = p.fans != null;
+  const presets = snap.thermal_profiles.filter((t) => t.id !== 0);
+  const presetName = (pid: number) => snap.thermal_profiles.find((t) => t.id === pid)?.name ?? `Preset ${pid}`;
+  const thermal = p.fans != null ? "fans" : p.thermal != null ? String(p.thermal) : "same";
+  const setThermal = (v: string) => {
+    if (v === "same") setP({ ...p, thermal: null, fans: null });
+    else if (v === "fans")
+      setP({ ...p, thermal: null, fans: Object.fromEntries(snap.fans.map((f) => [String(f.id), structuredClone(desk.fans[String(f.id)] ?? defaultFan())])) });
+    else setP({ ...p, thermal: Number(v), fans: null });
+  };
+  const thermalHint =
+    thermal === "fans" ? "Its own fan settings, on the Custom preset"
+    : thermal !== "same" ? `Switches to ${presetName(p.thermal!)} when ${game ? "the game" : "a game"} starts and back to your preset when it closes. The BIOS runs the fans on it`
+    : `Same as ${below}`;
   const lightOn = p.lighting != null;
+
   return (
     <section className="card">
       {src && <div className="game-hero"><img src={src} alt="" /></div>}
       <div className="game-title">
         <div>
-          <h2>{game.name}</h2>
+          <h2>{game ? game.name : "All games"}</h2>
           <div className="inline" style={{ marginTop: 6 }}>
-            <span className="secondary">{game.source}</span>
-            {running && <span className="running"><span className="dot live" />Running</span>}
+            <span className="secondary">{game ? game.source : "Every game in your library"}</span>
+            {running && <span className="running"><span className="dot live" />{game ? "Running" : "A game is running"}</span>}
           </div>
-          <div className="mono muted" style={{ marginTop: 6, wordBreak: "break-all" }}>{game.exe ?? game.dir}</div>
+          {game && <div className="mono muted" style={{ marginTop: 6, wordBreak: "break-all" }}>{game.exe ?? game.dir}</div>}
         </div>
-        <button className="btn small ghost" onClick={() => act(api.hideGame(game.id, true))}>
-          <EyeOff size={14} strokeWidth={1.5} /> {game.id.startsWith("manual:") ? "Remove" : "Hide"}
-        </button>
+        {game && (
+          <button className="btn small ghost" onClick={() => act(api.hideGame(game.id, true))}>
+            <EyeOff size={14} strokeWidth={1.5} /> {game.id.startsWith("manual:") ? "Remove" : "Hide"}
+          </button>
+        )}
       </div>
 
       <div className="override">
         <div className="override-head">
           <div className="text">
-            <div style={{ fontWeight: 500 }}>Use a profile for this game</div>
-            <div className="hint">Applied while the game runs, then Desktop comes back. Anything left off follows Desktop</div>
+            <div style={{ fontWeight: 500 }}>{game ? "Use a profile for this game" : "Use a profile for all games"}</div>
+            <div className="hint">
+              {game
+                ? `Applied while the game runs, then Desktop comes back. Anything left on As ${below} follows the ${below} profile`
+                : "Applied while any library game runs, then Desktop comes back. A game's own profile overrides it"}
+            </div>
           </div>
-          <Switch label="Use a profile for this game" checked={p.enabled} onChange={(enabled) => setP({ ...p, enabled })} />
+          <Switch label={game ? "Use a profile for this game" : "Use a profile for all games"} checked={p.enabled} onChange={(enabled) => setP({ ...p, enabled })} />
         </div>
       </div>
 
@@ -72,30 +95,20 @@ function Detail({ game, snap }: { game: Game; snap: Snapshot }) {
           <div className="override">
             <div className="override-head">
               <div className="text">
-                <div style={{ fontWeight: 500 }}>Keyboard and lights</div>
-                <div className="hint">{lightOn ? "Its own colors" : "Same as Desktop"}</div>
+                <div style={{ fontWeight: 500 }}>Thermals</div>
+                <div className="hint">{thermalHint}</div>
               </div>
-              <Switch label="Own lighting" checked={lightOn} onChange={(on) => setP({ ...p, lighting: on ? structuredClone(desk.lighting) : null })} />
+              <select className="select" aria-label="Thermals" value={thermal} onChange={(e) => setThermal(e.target.value)} disabled={!snap.thermal_profiles.length && !snap.fans.length}>
+                <option value="same">As {below}</option>
+                {presets.length > 0 && (
+                  <optgroup label="Preset">
+                    {presets.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  </optgroup>
+                )}
+                {snap.fans.length > 0 && <option value="fans">Own fan settings</option>}
+              </select>
             </div>
-            {lightOn && (
-              <div className="override-body">
-                <LightingEditor devices={snap.lighting} value={p.lighting!} onChange={(lighting) => setP({ ...p, lighting })} settings={snap.settings} />
-              </div>
-            )}
-          </div>
-
-          <div className="override">
-            <div className="override-head">
-              <div className="text">
-                <div style={{ fontWeight: 500 }}>Fans</div>
-                <div className="hint">{fansOn ? "Its own fan settings" : "Same as Desktop"}</div>
-              </div>
-              <Switch
-                label="Own fan settings" checked={fansOn} disabled={!snap.fans.length}
-                onChange={(on) => setP({ ...p, fans: on ? Object.fromEntries(snap.fans.map((f) => [String(f.id), structuredClone(desk.fans[String(f.id)] ?? defaultFan())])) : null })}
-              />
-            </div>
-            {fansOn && (
+            {p.fans != null && (
               <div className="override-body fans-2">
                 {snap.fans.map((f) => (
                   <div key={f.id} className="subcard stack-sm">
@@ -114,13 +127,28 @@ function Detail({ game, snap }: { game: Game; snap: Snapshot }) {
           <div className="override">
             <div className="override-head">
               <div className="text">
+                <div style={{ fontWeight: 500 }}>Keyboard and lights</div>
+                <div className="hint">{lightOn ? "Its own colors" : `Same as ${below}`}</div>
+              </div>
+              <Switch label="Own lighting" checked={lightOn} onChange={(on) => setP({ ...p, lighting: on ? structuredClone(snap.settings.games[ALL_GAMES]?.lighting ?? desk.lighting) : null })} />
+            </div>
+            {lightOn && (
+              <div className="override-body">
+                <LightingEditor devices={snap.lighting} value={p.lighting!} onChange={(lighting) => setP({ ...p, lighting })} settings={snap.settings} />
+              </div>
+            )}
+          </div>
+
+          <div className="override">
+            <div className="override-head">
+              <div className="text">
                 <div style={{ fontWeight: 500 }}>Turbo Boost</div>
                 <div className="hint">Off keeps the CPU cooler and the fans quieter, at some speed cost</div>
               </div>
               <Segmented
                 label="Turbo Boost"
                 value={p.turbo_off == null ? "same" : p.turbo_off ? "off" : "on"}
-                options={[{ value: "same", label: "As Desktop" }, { value: "on", label: "On" }, { value: "off", label: "Off" }]}
+                options={[{ value: "same", label: `As ${below}` }, { value: "on", label: "On" }, { value: "off", label: "Off" }]}
                 onChange={(v) => setP({ ...p, turbo_off: v === "same" ? null : v === "off" })}
               />
             </div>
@@ -142,7 +170,9 @@ export function Games({ snap }: { snap: Snapshot }) {
     [snap.games, snap.settings.hidden_games, q, showHidden],
   );
   const [sel, setSel] = useState<string | undefined>();
-  const game = snap.games.find((g) => g.id === sel) ?? list.find((g) => g.id === snap.running_game) ?? list[0];
+  const allSel = sel === ALL_GAMES;
+  const game = allSel ? undefined : snap.games.find((g) => g.id === sel) ?? list.find((g) => g.id === snap.running_game) ?? list[0];
+  const allOn = !!snap.settings.games[ALL_GAMES]?.enabled;
 
   const add = async () => {
     const exe = await api.pickExe();
@@ -169,6 +199,16 @@ export function Games({ snap }: { snap: Snapshot }) {
             <input className="input" style={{ width: "100%", paddingLeft: 32 }} placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search games" />
           </div>
           <div className="game-list" role="listbox" aria-label="Games">
+            {!showHidden && !q && (
+              <button className="game-row" role="option" aria-selected={allSel} onClick={() => setSel(ALL_GAMES)}>
+                <span className="thumb"><Layers size={16} strokeWidth={1.5} /></span>
+                <span style={{ minWidth: 0 }}>
+                  <div className="name">All games</div>
+                  <div className="src">{allOn ? "Profile on" : "No profile"}</div>
+                </span>
+                {allOn ? <span className="dot accent" title="Has a profile" /> : <span />}
+              </button>
+            )}
             {list.map((g) => {
               const prof = snap.settings.games[g.id]?.enabled;
               return (
@@ -192,7 +232,9 @@ export function Games({ snap }: { snap: Snapshot }) {
             </div>
           )}
         </div>
-        {game ? (
+        {allSel ? (
+          <Detail key={ALL_GAMES} snap={snap} />
+        ) : game ? (
           showHidden && hidden.has(game.id) ? (
             <section className="card empty">
               <h3>{game.name} is hidden</h3>

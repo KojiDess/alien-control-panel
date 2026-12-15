@@ -1,7 +1,9 @@
 //! Persistent settings (%APPDATA%\Alien Control Panel\settings.json).
 //!
-//! The Desktop profile applies when no game is running. A game profile overrides only the
-//! parts it sets (fans, lighting, turbo); anything left unset falls through to Desktop.
+//! The Desktop profile applies when no game is running. While a library game runs, the
+//! "All games" profile (key `*`, like AWCC's Global game profile) and then the game's own
+//! profile are layered on top. Each overrides only the parts it sets (thermal preset or fans,
+//! lighting, turbo); anything left unset falls through to the layer below.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -62,6 +64,10 @@ pub struct Profile {
 #[serde(default)]
 pub struct GameProfile {
     pub enabled: bool,
+    /// Thermal preset (e.g. 0xA1 Performance) switched to while the game runs; the preset
+    /// that was active before comes back when it closes. Fans follow the BIOS on that preset.
+    /// Ignored when `fans` is set: manual fan control needs the Custom preset.
+    pub thermal: Option<u8>,
     pub fans: Option<BTreeMap<String, FanSetting>>,
     pub lighting: Option<LightingSetting>,
     pub turbo_off: Option<bool>,
@@ -112,6 +118,9 @@ impl Default for Settings {
         }
     }
 }
+
+/// Key of the profile applied to every library game (AWCC's "Global game profile").
+pub const ALL_GAMES: &str = "*";
 
 pub fn fan_map(m: &BTreeMap<String, FanSetting>) -> HashMap<u8, FanSetting> {
     m.iter().filter_map(|(k, v)| k.parse::<u8>().ok().map(|id| (id, v.clone()))).collect()

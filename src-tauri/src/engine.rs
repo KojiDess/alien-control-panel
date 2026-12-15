@@ -4,7 +4,7 @@
 use crate::activity;
 use crate::games::{self, Game};
 use crate::lighting::{DeviceView, Lighting};
-use crate::settings::{fan_map, FanSetting, GameProfile, LightMeta, LightingSetting, ManualGame, Settings, Store};
+use crate::settings::{fan_map, FanSetting, GameProfile, LightMeta, LightingSetting, ManualGame, Settings, Store, ALL_GAMES};
 use crate::system::{autostart, killswitch::KillSwitch, turbo::Turbo};
 use crate::thermal::controller::{Controller, FanState, SensorState};
 use crate::thermal::{self, discover, profile_name, sim::SimBackend, ThermalBackend};
@@ -53,6 +53,59 @@ pub struct TurboView {
     pub original: Option<String>,
 }
 
+/// What the running game's profiles (All games, then its own) change right now.
+#[derive(Serialize, Clone, Default, Debug, PartialEq)]
+pub struct Overrides {
+    pub preset: Option<u8>,
+    pub fans: bool,
+    pub lighting: bool,
+    pub turbo: bool,
+}
+
+/// Effective settings: Desktop, then the All games profile, then the running game's own.
+pub struct Active {
+    pub fans: HashMap<u8, FanSetting>,
+    pub light: LightingSetting,
+    pub turbo_off: bool,
+    pub who: String,
+    pub over: Overrides,
+}
+
+pub fn layer(settings: &Settings, running: Option<&str>) -> Active {
+    let d = &settings.desktop;
+    let mut a = Active {
+        fans: fan_map(&d.fans),
+        light: d.lighting.clone(),
+        turbo_off: d.turbo_off,
+        who: "desktop".into(),
+        over: Overrides::default(),
+    };
+    let Some(id) = running else { return a };
+    for key in [ALL_GAMES, id] {
+        let Some(g) = settings.games.get(key).filter(|g| g.enabled) else { continue };
+        if let Some(f) = &g.fans {
+            a.fans = fan_map(f);
+            a.over.fans = true;
+            a.over.preset = None;
+        } else if let Some(p) = g.thermal {
+            // A preset means the BIOS runs the fans on that preset, as in AWCC.
+            a.fans = HashMap::new();
+            a.over.fans = false;
+            a.over.preset = Some(p);
+        }
+        if let Some(l) = &g.lighting {
+            a.light = l.clone();
+            a.over.lighting = true;
+        }
+        if let Some(t) = g.turbo_off {
+            a.turbo_off = t;
+            a.over.turbo = true;
+        }
+        a.who = id.to_string();
+    }
+    a
+}
+
 #[derive(Serialize, Clone, Default)]
 pub struct Snapshot {
     pub simulated: bool,
@@ -74,6 +127,7 @@ pub struct Snapshot {
     pub running_game: Option<String>,
     /// "desktop" or the id of the game whose profile is applied
     pub active_profile: String,
+    pub overrides: Overrides,
     pub activity: Vec<(u64, String)>,
 }
 
@@ -135,6 +189,10 @@ struct Engine {
     sys: System,
     games: Vec<Game>,
     running_game: Option<String>,
+    /// Preset that was active before a game switched it; put back when the game closes.
+    preset_saved: Option<u8>,
+    /// (game, preset) already applied, so a manual change during the game is left alone.
+    preset_applied: Option<(String, u8)>,
 }
 
 impl Engine {
@@ -198,28 +256,43 @@ impl Engine {
             sys,
             games,
             running_game: None,
+            preset_saved: None,
+            preset_applied: None,
         }
     }
 
-    /// Desktop profile, with the running game's overrides on top.
-    fn active(&self) -> (HashMap<u8, FanSetting>, LightingSetting, bool, String) {
-        let d = &self.settings.desktop;
-        let (mut fans, mut light, mut turbo, mut who) = (fan_map(&d.fans), d.lighting.clone(), d.turbo_off, "desktop".to_string());
-        if let Some(id) = &self.running_game {
-            if let Some(g) = self.settings.games.get(id).filter(|g| g.enabled) {
-                if let Some(f) = &g.fans {
-                    fans = fan_map(f);
-                }
-                if let Some(l) = &g.lighting {
-                    light = l.clone();
-                }
-                if let Some(t) = g.turbo_off {
-                    turbo = t;
-                }
-                who = id.clone();
-            }
+    fn active(&self) -> Active {
+        layer(&self.settings, self.running_game.as_deref())
+    }
+
+    /// Game closed (or its profile no longer sets a preset): put the earlier preset back.
+    fn restore_preset(&mut self, want: Option<u8>) {
+        if want.is_some() {
+            return;
         }
-        (fans, light, turbo, who)
+        self.preset_applied = None;
+        if let (Some(p), Some(t)) = (self.preset_saved.take(), self.thermal.as_mut()) {
+            t.ctl.restore_profile(t.dev.as_mut(), p);
+            activity::push(format!("Thermal preset back to {}", profile_name(p)));
+        }
+    }
+
+    /// Game started with a preset: remember the current one and switch, once per game.
+    fn apply_preset(&mut self, want: Option<u8>, who: &str) {
+        let (Some(p), Some(t)) = (want, self.thermal.as_mut()) else { return };
+        let key = (who.to_string(), p);
+        if self.preset_applied.as_ref() == Some(&key) || t.ctl.in_control() {
+            return; // already done, or failsafe holds Custom: retry next tick
+        }
+        if self.preset_saved.is_none() {
+            self.preset_saved = t.ctl.profile;
+        }
+        self.preset_applied = Some(key);
+        let name = self.games.iter().find(|g| g.id == who).map(|g| g.name.clone()).unwrap_or_else(|| who.to_string());
+        match t.ctl.activate(t.dev.as_mut(), p) {
+            Ok(()) => activity::push(format!("{name}: thermal preset {}", profile_name(p))),
+            Err(e) => activity::push(format!("{name}: couldn't switch to {}: {e}", profile_name(p))),
+        }
     }
 
     fn run(mut self, rx: Receiver<(Cmd, Reply)>, snap: Arc<Mutex<Snapshot>>, on_tick: impl Fn(&Snapshot)) {
@@ -256,12 +329,14 @@ impl Engine {
                 self.kill.tick(&mut self.sys);
                 self.turbo.tick();
             }
-            let (fans, light, turbo_off, _) = self.active();
+            let a = self.active();
+            self.restore_preset(a.over.preset);
             if let Some(t) = self.thermal.as_mut() {
-                t.ctl.tick(t.dev.as_mut(), &fans);
+                t.ctl.tick(t.dev.as_mut(), &a.fans);
             }
-            self.lighting.apply(&light, &self.settings, false);
-            self.turbo.set_off(turbo_off);
+            self.apply_preset(a.over.preset, &a.who);
+            self.lighting.apply(&a.light, &self.settings, false);
+            self.turbo.set_off(a.turbo_off);
             self.publish(&snap, &on_tick);
         }
     }
@@ -274,7 +349,7 @@ impl Engine {
             };
             match (&now, name(&now)) {
                 (Some(id), Some(n)) => {
-                    let has = self.settings.games.get(id).is_some_and(|g| g.enabled);
+                    let has = [ALL_GAMES, id.as_str()].iter().any(|k| self.settings.games.get(*k).is_some_and(|g| g.enabled));
                     activity::push(if has { format!("{n} started: its profile is active") } else { format!("{n} started (no profile, Desktop stays active)") });
                 }
                 _ => {
@@ -299,7 +374,7 @@ impl Engine {
                 self.tick_fans();
             }
             Cmd::SetThermalProfile(p) => {
-                let fans = self.active().0;
+                let fans = self.active().fans;
                 let t = self.thermal.as_mut().ok_or("No thermal interface")?;
                 t.ctl.set_profile(t.dev.as_mut(), p, &fans).map_err(|e| e.to_string())?;
             }
@@ -323,13 +398,13 @@ impl Engine {
             Cmd::SetTurboOff(off) => {
                 self.settings.desktop.turbo_off = off;
                 self.save();
-                let t = self.active().2;
+                let t = self.active().turbo_off;
                 self.turbo.set_off(t);
             }
             Cmd::SetLighting(l) => {
                 self.settings.desktop.lighting = l;
                 self.save();
-                let light = self.active().1;
+                let light = self.active().light;
                 self.lighting.apply(&light, &self.settings, false);
             }
             Cmd::SetLightMeta(key, meta) => {
@@ -350,9 +425,9 @@ impl Engine {
                 self.settings.games.insert(id, p);
                 self.save();
                 self.tick_fans();
-                let (_, light, turbo, _) = self.active();
-                self.lighting.apply(&light, &self.settings, false);
-                self.turbo.set_off(turbo);
+                let a = self.active();
+                self.lighting.apply(&a.light, &self.settings, false);
+                self.turbo.set_off(a.turbo_off);
             }
             Cmd::AddGame(exe) => {
                 let path = std::path::Path::new(&exe);
@@ -396,13 +471,14 @@ impl Engine {
     }
 
     fn tick_fans(&mut self) {
-        let fans = self.active().0;
+        let fans = self.active().fans;
         if let Some(t) = self.thermal.as_mut() {
             t.ctl.tick(t.dev.as_mut(), &fans);
         }
     }
 
     fn shutdown(&mut self) {
+        self.restore_preset(None);
         if let Some(t) = self.thermal.as_mut() {
             t.ctl.release(t.dev.as_mut());
         }
@@ -412,7 +488,7 @@ impl Engine {
     }
 
     fn publish(&self, snap: &Arc<Mutex<Snapshot>>, on_tick: &impl Fn(&Snapshot)) {
-        let (.., who) = self.active();
+        let Active { who, over, .. } = self.active();
         let (fans, sensors, profiles, profile, gmode, failsafe, in_control) = match &self.thermal {
             Some(t) => (
                 t.ctl.fans.clone(),
@@ -449,6 +525,7 @@ impl Engine {
             games: self.games.clone(),
             running_game: self.running_game.clone(),
             active_profile: who,
+            overrides: over,
             activity: activity::recent(40),
         };
         on_tick(&s);
@@ -460,4 +537,64 @@ impl Engine {
 
 fn refresh_processes(sys: &mut System) {
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet));
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+    use crate::settings::FanMode;
+    use std::collections::BTreeMap;
+
+    fn manual() -> BTreeMap<String, FanSetting> {
+        BTreeMap::from([("50".to_string(), FanSetting { mode: FanMode::Fixed, target: 25, ..Default::default() })])
+    }
+
+    fn settings() -> Settings {
+        let mut s = Settings::default();
+        s.desktop.fans = manual();
+        s
+    }
+
+    #[test]
+    fn desktop_when_nothing_runs() {
+        let mut s = settings();
+        s.games.insert(ALL_GAMES.into(), GameProfile { enabled: true, thermal: Some(0xA1), ..Default::default() });
+        let a = layer(&s, None);
+        assert_eq!(a.who, "desktop");
+        assert_eq!(a.over, Overrides::default());
+        assert_eq!(a.fans.len(), 1);
+    }
+
+    #[test]
+    fn all_games_preset_hands_fans_to_bios() {
+        let mut s = settings();
+        s.games.insert(ALL_GAMES.into(), GameProfile { enabled: true, thermal: Some(0xA1), ..Default::default() });
+        let a = layer(&s, Some("steam:1"));
+        assert_eq!(a.who, "steam:1");
+        assert_eq!(a.over.preset, Some(0xA1));
+        assert!(a.fans.is_empty());
+    }
+
+    #[test]
+    fn game_profile_beats_all_games() {
+        let mut s = settings();
+        s.games.insert(ALL_GAMES.into(), GameProfile { enabled: true, thermal: Some(0xA1), turbo_off: Some(true), ..Default::default() });
+        s.games.insert("steam:1".into(), GameProfile { enabled: true, thermal: Some(0xA4), ..Default::default() });
+        s.games.insert("steam:2".into(), GameProfile { enabled: true, fans: Some(manual()), ..Default::default() });
+        let a = layer(&s, Some("steam:1"));
+        assert_eq!(a.over.preset, Some(0xA4));
+        assert!(a.turbo_off && a.over.turbo);
+        let b = layer(&s, Some("steam:2"));
+        assert_eq!(b.over.preset, None);
+        assert!(b.over.fans);
+    }
+
+    #[test]
+    fn disabled_profiles_are_skipped() {
+        let mut s = settings();
+        s.games.insert(ALL_GAMES.into(), GameProfile { enabled: false, thermal: Some(0xA1), ..Default::default() });
+        let a = layer(&s, Some("steam:1"));
+        assert_eq!(a.who, "desktop");
+        assert_eq!(a.over.preset, None);
+    }
 }

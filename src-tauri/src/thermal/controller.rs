@@ -181,6 +181,28 @@ impl Controller {
         Ok(())
     }
 
+    /// Switch to a preset for a game. Refused while we hold Custom for manual fans.
+    pub fn activate(&mut self, dev: &mut dyn ThermalBackend, id: u8) -> Result<()> {
+        if self.in_control() {
+            bail!("manual fan control holds the Custom profile");
+        }
+        if self.profile != Some(id) {
+            dev.control(OP_ACTIVATE_PROFILE, id, 0)?;
+            self.profile = Some(id);
+        }
+        Ok(())
+    }
+
+    /// Put a preset back after a game. If we hold Custom right now, it becomes the preset
+    /// handed back when the fans return to the BIOS.
+    pub fn restore_profile(&mut self, dev: &mut dyn ThermalBackend, id: u8) {
+        if let Some(s) = self.saved_profile.as_mut() {
+            *s = id;
+        } else if self.profile != Some(id) && dev.control(OP_ACTIVATE_PROFILE, id, 0).is_ok() {
+            self.profile = Some(id);
+        }
+    }
+
     pub fn tick(&mut self, dev: &mut dyn ThermalBackend, settings: &HashMap<u8, FanSetting>) {
         for s in &mut self.sensors {
             if let Ok(c) = dev.info(OP_TEMP, s.id) {
@@ -355,6 +377,22 @@ mod tests {
         c.tick(&mut dev, &s);
         assert_eq!(c.fans[0].overrides, 1);
         assert!(dev.info(OP_GET_BOOST, 0x32).unwrap() > 0);
+    }
+
+    #[test]
+    fn restored_preset_survives_manual_control() {
+        let mut dev = SimBackend::new();
+        let inv = discover(&mut dev).unwrap();
+        let mut c = Controller::new(&mut dev, &inv);
+        let s = HashMap::from([(0x32, fixed(40))]);
+        c.tick(&mut dev, &s); // holds Custom, saved Balanced
+        assert!(c.activate(&mut dev, 0xA1).is_err());
+        c.restore_profile(&mut dev, 0xA3);
+        assert_eq!(c.profile, Some(PROFILE_CUSTOM));
+        c.tick(&mut dev, &HashMap::new()); // release hands back the restored preset
+        assert_eq!(c.profile, Some(0xA3));
+        c.activate(&mut dev, 0xA1).unwrap();
+        assert_eq!(dev.info(OP_CUR_PROFILE, 0).unwrap() & 0xFF, 0xA1);
     }
 
     #[test]

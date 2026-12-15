@@ -70,7 +70,8 @@ const s: Snapshot = {
       turbo_off: false,
     },
     games: {
-      "steam:1091500": { enabled: true, fans: { "50": { mode: "fixed", target: 80, curve: [], sensor: null } }, lighting: { brightness: 100, colors: { "187c:0550/4": "#f2e14c", "187c:0550/5": "#f2e14c", "187c:0550/6": "#f2e14c", "187c:0550/7": "#f2e14c" } }, turbo_off: null },
+      "steam:1091500": { enabled: true, thermal: null, fans: { "50": { mode: "fixed", target: 80, curve: [], sensor: null } }, lighting: { brightness: 100, colors: { "187c:0550/4": "#f2e14c", "187c:0550/5": "#f2e14c", "187c:0550/6": "#f2e14c", "187c:0550/7": "#f2e14c" } }, turbo_off: null },
+      "*": { enabled: true, thermal: 0xa1, fans: null, lighting: null, turbo_off: null },
     },
     manual_games: [],
     hidden_games: [],
@@ -90,6 +91,7 @@ const s: Snapshot = {
   ],
   running_game: null,
   active_profile: "desktop",
+  overrides: { preset: null, fans: false, lighting: false, turbo: false },
   activity: [],
 };
 
@@ -107,10 +109,45 @@ const emit = () => {
 
 const sensorFor = (id: number) => (id === 0x33 ? 6 : 1);
 
+/** Desktop, then All games, then the running game's own profile (same as the engine). */
+function layer() {
+  const d = s.settings.desktop;
+  const a = { fans: d.fans, who: "desktop", over: { preset: null as number | null, fans: false, lighting: false, turbo: false } };
+  if (!s.running_game) return a;
+  for (const key of ["*", s.running_game]) {
+    const g = s.settings.games[key];
+    if (!g?.enabled) continue;
+    if (g.fans) { a.fans = g.fans; a.over.fans = true; a.over.preset = null; }
+    else if (g.thermal != null) { a.fans = {}; a.over.fans = false; a.over.preset = g.thermal; }
+    if (g.lighting) a.over.lighting = true;
+    if (g.turbo_off != null) a.over.turbo = true;
+    a.who = s.running_game;
+  }
+  return a;
+}
+
 function settingFor(id: number): FanSetting | undefined {
-  const g = s.running_game ? s.settings.games[s.running_game] : undefined;
-  const fans = g?.enabled && g.fans ? g.fans : s.settings.desktop.fans;
-  return fans[String(id)];
+  return layer().fans[String(id)];
+}
+
+let presetSaved: number | null = null;
+let presetApplied: string | null = null;
+function syncPreset() {
+  const a = layer();
+  s.active_profile = a.who;
+  s.overrides = a.over;
+  const want = a.over.preset;
+  if (want == null) {
+    presetApplied = null;
+    if (presetSaved != null) { s.thermal_profile = presetSaved; log(`Thermal preset back to ${s.thermal_profiles.find((p) => p.id === presetSaved)?.name}`); presetSaved = null; }
+    return;
+  }
+  const key = `${a.who}/${want}`;
+  if (presetApplied === key) return;
+  presetSaved ??= s.thermal_profile === 0 ? 0xa0 : s.thermal_profile; // the engine releases Custom first
+  presetApplied = key;
+  s.thermal_profile = want;
+  log(`${s.games.find((g) => g.id === a.who)?.name}: thermal preset ${s.thermal_profiles.find((p) => p.id === want)?.name}`);
 }
 
 let t = 0;
@@ -118,6 +155,7 @@ setInterval(() => {
   t++;
   s.sensors[0].celsius = Math.round(68 + 6 * Math.sin(t / 9) + Math.random() * 2);
   s.sensors[1].celsius = Math.round(56 + 4 * Math.sin(t / 13) + Math.random() * 2);
+  syncPreset();
   const manual = s.fans.some((f) => (settingFor(f.id)?.mode ?? "bios") !== "bios");
   s.in_control = manual;
   if (manual) s.thermal_profile = 0;
@@ -216,13 +254,15 @@ export const mock = {
       case "game_image":
         return null;
     }
-    s.active_profile = s.running_game && s.settings.games[s.running_game]?.enabled ? s.running_game : "desktop";
+    syncPreset();
     setTimeout(emit, 0);
     return undefined;
   },
   /** Dev helper: pretend a game started. */
   run(id: string | null) {
     s.running_game = id;
+    syncPreset();
+    emit();
   },
 };
 

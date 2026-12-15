@@ -1,4 +1,4 @@
-import { AlertTriangle, Power, RotateCcw, Zap } from "lucide-react";
+import { AlertTriangle, Gamepad2, Power, RotateCcw, Zap } from "lucide-react";
 import type { FanSetting, FanState, Snapshot } from "../types";
 import { defaultFan } from "../types";
 import { api } from "../api";
@@ -62,7 +62,8 @@ function FanCard({ fan, snap }: { fan: FanState; snap: Snapshot }) {
 export function Thermals({ snap }: { snap: Snapshot }) {
   const act = useAct();
   const game = snap.active_profile !== "desktop" ? snap.games.find((g) => g.id === snap.active_profile) : undefined;
-  const gameFans = game && snap.settings.games[game.id]?.fans;
+  const gameFans = game && snap.overrides.fans;
+  const gamePreset = game ? snap.overrides.preset : null;
   const cpu = snap.sensors.find((s) => s.label === "CPU") ?? snap.sensors[0];
   const gpu = snap.sensors.find((s) => s.label === "GPU");
   const profileName = snap.thermal_profiles.find((p) => p.id === snap.thermal_profile)?.name ?? (snap.thermal_profile === 0 ? "Custom" : "Unknown");
@@ -96,6 +97,12 @@ export function Thermals({ snap }: { snap: Snapshot }) {
         <div className="banner">
           <AlertTriangle size={16} strokeWidth={1.5} />
           <div><strong>{game!.name} is running</strong> and its profile sets the fans. Changes here are saved to the Desktop profile and apply when the game closes.</div>
+        </div>
+      )}
+      {gamePreset != null && (
+        <div className="banner">
+          <Gamepad2 size={16} strokeWidth={1.5} />
+          <div><strong>{game!.name} is running</strong> on the {snap.thermal_profiles.find((p) => p.id === gamePreset)?.name ?? "game"} preset, so the BIOS runs the fans. Your preset comes back when it closes. Fan changes here are saved to the Desktop profile.</div>
         </div>
       )}
       {snap.failsafe && (
@@ -156,7 +163,7 @@ export function Thermals({ snap }: { snap: Snapshot }) {
             <div className="text">
               <div className="title">Turbo Boost off</div>
               <div className="desc">Keeps the CPU at its base clock. Much less heat, so the fans can stay low. Applies to the active power plan</div>
-              <div className="desc">{snap.turbo.off ? "Off now" : `On · ${snap.turbo.original ?? "Windows default"}`}{game && snap.settings.games[game.id]?.turbo_off != null ? ` · set by ${game.name}` : ""}</div>
+              <div className="desc">{snap.turbo.off ? "Off now" : `On · ${snap.turbo.original ?? "Windows default"}`}{game && snap.overrides.turbo ? ` · set by ${game.name}` : ""}</div>
             </div>
             <Switch label="Turbo Boost off" checked={snap.settings.desktop.turbo_off} onChange={(off) => act(api.setTurboOff(off))} />
           </div>

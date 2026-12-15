@@ -6,7 +6,7 @@ Fan control, AlienFX lighting and per-game profiles for Alienware laptops. A sma
 
 - **Fans that hold the speed you set.** Pick a fixed percentage or a temperature curve per fan. Alien Panel measures the real RPM every second and keeps correcting until the fan is on target, instead of sending one value and hoping.
 - **Lighting.** Per-zone colors and brightness for the keyboard, rear lights, power button and logo, with a live preview of the machine.
-- **Game library.** Finds installed games from Steam, Epic, Xbox, GOG, Ubisoft Connect and Riot, or any `.exe` you add. Give a game its own keyboard colors, fan settings and Turbo Boost setting; they apply when it starts and go back to your Desktop profile when it closes.
+- **Game library.** Finds installed games from Steam, Epic, Xbox, GOG, Ubisoft Connect and Riot, or any `.exe` you add. Give a game its own thermal preset (say Performance while you were on Quiet), fan settings, keyboard colors and Turbo Boost setting, or set them once for all games. They apply when the game starts, and your Desktop profile and preset come back when it closes.
 - **Stop Alienware Command Center** while Alien Panel runs, so its agents can't override your fans. Its services are restored when you quit.
 - **Turbo Boost off switch** for a cooler, quieter CPU.
 

@@ -39,6 +39,8 @@ export interface Profile {
 
 export interface GameProfile {
   enabled: boolean;
+  /** Thermal preset id used while the game runs; null = as the layer below */
+  thermal: number | null;
   fans: Record<string, FanSetting> | null;
   lighting: LightingSetting | null;
   turbo_off: boolean | null;
@@ -103,6 +105,8 @@ export interface Snapshot {
   games: Game[];
   running_game: string | null;
   active_profile: string;
+  /** What the running game's profiles change right now */
+  overrides: { preset: number | null; fans: boolean; lighting: boolean; turbo: boolean };
   activity: [number, string][];
 }
 
@@ -117,3 +121,6 @@ export const DEFAULT_CURVE: [number, number][] = [
 export const defaultFan = (): FanSetting => ({ mode: "bios", target: 50, curve: DEFAULT_CURVE.map((p) => [...p] as [number, number]), sensor: null });
 
 export const lightKey = (device: string, id: number) => `${device}/${id}`;
+
+/** Profile key applied to every library game, like AWCC's Global game profile */
+export const ALL_GAMES = "*";
