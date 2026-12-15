@@ -1,10 +1,17 @@
 import type { Snapshot } from "../types";
 import { api } from "../api";
+import { useEffect, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { Switch, useAct } from "../components/controls";
+import { useUpdates } from "../components/UpdateDialog";
+import { appVersion } from "../updater";
 
 export function SettingsPage({ snap }: { snap: Snapshot }) {
   const act = useAct();
   const s = snap.settings;
+  const { checkNow, checking } = useUpdates();
+  const [version, setVersion] = useState("");
+  useEffect(() => { appVersion().then(setVersion); }, []);
   return (
     <div className="page" style={{ maxWidth: 880 }}>
       <div className="page-head"><div><h1>Settings</h1></div></div>
@@ -25,6 +32,17 @@ export function SettingsPage({ snap }: { snap: Snapshot }) {
         </div>
       </section>
       <section className="card">
+        <div className="option">
+          <div className="text">
+            <div className="title">Updates</div>
+            <div className="desc">Version {version}. Checks GitHub at launch and every 6 hours, and asks before installing anything</div>
+          </div>
+          <button className="btn" onClick={checkNow} disabled={checking}>
+            <RefreshCw size={16} strokeWidth={1.5} /> {checking ? "Checking" : "Check for updates"}
+          </button>
+        </div>
+      </section>
+      <section className="card">
         <div className="card-head"><h2>This machine</h2></div>
         <dl style={{ display: "grid", gridTemplateColumns: "180px 1fr", rowGap: 8, margin: 0 }}>
           <dt className="secondary">Model</dt><dd style={{ margin: 0 }}>{snap.model}</dd>
@@ -34,7 +52,7 @@ export function SettingsPage({ snap }: { snap: Snapshot }) {
         </dl>
       </section>
       <p className="hint" style={{ margin: 0 }}>
-        Alien Control Panel 0.1.0 · Open source, MIT license · Not affiliated with Dell or Alienware. Fan and lighting control use the same interfaces as Alienware Command Center, at your own risk
+        Alien Control Panel {version} · Open source, MIT license · Not affiliated with Dell or Alienware. Fan and lighting control use the same interfaces as Alienware Command Center, at your own risk
       </p>
     </div>
   );

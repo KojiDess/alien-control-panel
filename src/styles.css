@@ -234,3 +234,16 @@ input[type="range"]:disabled { opacity: 0.45; cursor: default; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Update popup */
+.scrim { position: fixed; inset: 0; background: rgba(5, 6, 8, 0.6); display: grid; place-items: center; z-index: 20; animation: fade 200ms var(--ease) both; }
+@keyframes fade { from { opacity: 0; } }
+.dialog { width: min(480px, calc(100vw - 48px)); background: var(--card); border: 1px solid var(--line-strong); border-radius: 6px; padding: 24px;
+  clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, 0 100%);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5); animation: rise 300ms var(--ease) both; }
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+.dialog h2 { margin: 0; font-family: var(--display); font-size: 22px; line-height: 28px; font-weight: 500; }
+.dialog .notes { margin-top: 16px; padding: 12px 16px; max-height: 200px; overflow-y: auto; white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; color: var(--text-2); font-size: 13px; line-height: 20px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
+.bar { height: 4px; border-radius: 2px; background: var(--raised-2); overflow: hidden; }
+.bar div { height: 100%; background: var(--accent); transition: width 200ms var(--ease); }

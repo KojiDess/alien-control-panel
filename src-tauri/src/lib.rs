@@ -77,6 +77,16 @@ fn rescan_games(e: State<EngineHandle>) -> R {
 fn set_app_options(e: State<EngineHandle>, close_to_tray: bool, start_with_windows: bool) -> R {
     e.send(Cmd::SetAppOptions { close_to_tray, start_with_windows })
 }
+/// Called by the update popup right before the installer starts: the installer closes the
+/// app without the normal quit path, so hand fans, AWCC and Turbo back now.
+#[tauri::command]
+fn prepare_update(e: State<EngineHandle>) -> R {
+    if !SHUT_DOWN.swap(true, Ordering::SeqCst) {
+        e.send(Cmd::Shutdown)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn game_image(e: State<'_, EngineHandle>, id: String) -> Result<Option<String>, String> {
     let game = e.snapshot.lock().ok().and_then(|s| s.games.iter().find(|g| g.id == id).cloned());
@@ -105,6 +115,8 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let handle = app.handle().clone();
             let engine = engine::spawn(move |s| {
@@ -171,6 +183,7 @@ pub fn run() {
             hide_game,
             rescan_games,
             set_app_options,
+            prepare_update,
             game_image
         ])
         .build(tauri::generate_context!())

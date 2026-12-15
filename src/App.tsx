@@ -4,6 +4,7 @@ import { Logo } from "./components/Logo";
 import type { Snapshot } from "./types";
 import { subscribe } from "./api";
 import { ToastHost } from "./components/controls";
+import { UpdateHost } from "./components/UpdateDialog";
 import { Thermals } from "./pages/Thermals";
 import { Lighting } from "./pages/Lighting";
 import { Games } from "./pages/Games";
@@ -26,6 +27,7 @@ export default function App() {
   const cpu = snap?.sensors[0];
   return (
     <ToastHost>
+      <UpdateHost>
       <div className="shell">
         <aside className="sidebar">
           <div className="wordmark"><Logo />Alien Panel</div>
@@ -63,6 +65,7 @@ export default function App() {
           )}
         </main>
       </div>
+      </UpdateHost>
     </ToastHost>
   );
 }

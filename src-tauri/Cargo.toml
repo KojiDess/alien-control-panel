@@ -1,6 +1,6 @@
 [package]
 name = "alien-control-panel"
-version = "0.1.0"
+version = "0.1.1"
 description = "Open-source fan, lighting and game-profile control center for Alienware laptops"
 authors = ["Alien Control Panel contributors"]
 license = "MIT"
@@ -32,6 +32,8 @@ windows = { version = "0.61", features = [
     "Win32_System_Variant",
     "Win32_System_Wmi",
 ] }
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 
 [profile.release]
 codegen-units = 1

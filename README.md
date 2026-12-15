@@ -28,6 +28,10 @@ Download the installer from Releases and run it. Alien Panel asks for administra
 
 Settings are stored in `%APPDATA%\Alien Control Panel\settings.json`.
 
+## Updates
+
+The app checks this repo's latest release at launch and every 6 hours. When there's a newer version it asks first, then downloads and installs it. Before installing, it hands the fans back to the BIOS and restores AWCC and Turbo Boost. Updates are signed, and the app refuses any download whose signature doesn't match the public key built into it.
+
 ## How fan control works
 
 The BIOS only accepts a *boost* on top of its own fan curve, and only reliably in the Custom thermal profile. When you set a fan, Alien Panel switches to Custom, then every second compares the measured RPM with your target and nudges the boost up or down until they match. If the BIOS curve alone is already above your target (a hot CPU), the fan can't go lower; the UI says so, and turning Turbo Boost off is usually what brings it down.
@@ -45,6 +49,8 @@ npm run tauri build    # release build, asks for admin when started
 ```
 
 `npm run dev` alone serves the UI in a browser with a mock backend. Set `ALIEN_PANEL_SIMULATE=1` to force the simulator in any build. `cargo test` in `src-tauri` runs the protocol and controller tests.
+
+To publish a release, bump the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`, optionally write `release-notes/<version>.md`, commit, then run `npm run release`. It builds, signs with the key in `~/.tauri/alien-control-panel.key` (or `TAURI_SIGNING_PRIVATE_KEY`), and uploads the installer, its signature and `latest.json`. Keep a backup of that key: without it, installed copies can't be updated anymore.
 
 If the build fails with `LNK1104` in a deep folder, set `CARGO_TARGET_DIR` to a short path such as `C:\ft`.
 
