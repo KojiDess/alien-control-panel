@@ -142,33 +142,40 @@ impl Engine {
         let elevated = unsafe { IsUserAnAdmin() } != 0;
         let force_sim = std::env::var_os("FROSTLINE_SIMULATE").is_some();
         let model = model_name();
-        let (thermal, simulated, thermal_error) = if force_sim {
-            (None, true, None)
+        // Real interface first; it has to answer a discovery call, not just connect.
+        let real = if force_sim {
+            Err(anyhow::anyhow!("simulator forced"))
         } else {
-            match thermal::wmi::AwccWmi::connect() {
-                Ok(dev) => (Some(Box::new(dev) as Box<dyn ThermalBackend>), false, None),
-                // Development builds run unelevated: fall back to the simulator.
-                Err(_) if cfg!(debug_assertions) => (None, true, None),
-                Err(e) => (None, false, Some(format!("{e:#}"))),
-            }
+            thermal::wmi::AwccWmi::connect().and_then(|mut dev| {
+                let inv = discover(&mut dev)?;
+                Ok((Box::new(dev) as Box<dyn ThermalBackend>, inv))
+            })
         };
-        let thermal = if simulated { Some(Box::new(SimBackend::new()) as Box<dyn ThermalBackend>) } else { thermal };
-        let thermal = thermal.and_then(|mut dev| match discover(dev.as_mut()) {
-            Ok(inv) => {
-                activity::push(format!(
-                    "{}: {} fans, {} sensors, {} thermal profiles",
-                    if simulated { "Simulator" } else { "Thermal interface" },
-                    inv.fans.len(),
-                    inv.sensors.len(),
-                    inv.profiles.len()
-                ));
-                let ctl = Controller::new(dev.as_mut(), &inv);
-                Some(Thermal { dev, ctl })
+        // Development builds run unelevated: fall back to the simulator there.
+        let simulated = force_sim || (real.is_err() && cfg!(debug_assertions));
+        let mut thermal_error = None;
+        let found = match real {
+            Ok(x) => Some(x),
+            Err(_) if simulated => {
+                let mut dev: Box<dyn ThermalBackend> = Box::new(SimBackend::new());
+                discover(dev.as_mut()).ok().map(|inv| (dev, inv))
             }
             Err(e) => {
                 activity::push(format!("Thermal interface unusable: {e:#}"));
+                thermal_error = Some(format!("{e:#}"));
                 None
             }
+        };
+        let thermal = found.map(|(mut dev, inv)| {
+            activity::push(format!(
+                "{}: {} fans, {} sensors, {} thermal profiles",
+                if simulated { "Simulator" } else { "Thermal interface" },
+                inv.fans.len(),
+                inv.sensors.len(),
+                inv.profiles.len()
+            ));
+            let ctl = Controller::new(dev.as_mut(), &inv);
+            Thermal { dev, ctl }
         });
         let store = Store::new(simulated);
         let settings = store.load();
