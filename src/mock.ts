@@ -62,8 +62,8 @@ const s: Snapshot = {
       lighting: {
         brightness: 80,
         colors: {
-          "187c:0550/0": "#3aa0ff", "187c:0550/1": "#3aa0ff", "187c:0550/2": "#e8f1ff", "187c:0550/3": "#3aa0ff",
-          "187c:0550/4": "#1f6fd1", "187c:0550/5": "#3aa0ff", "187c:0550/6": "#3aa0ff", "187c:0550/7": "#1f6fd1",
+          "187c:0550/0": "#1fd3e6", "187c:0550/1": "#1fd3e6", "187c:0550/2": "#e9fbfd", "187c:0550/3": "#1fd3e6",
+          "187c:0550/4": "#0b8fa3", "187c:0550/5": "#1fd3e6", "187c:0550/6": "#1fd3e6", "187c:0550/7": "#0b8fa3",
         },
       },
       turbo_off: false,
@@ -225,4 +225,4 @@ export const mock = {
   },
 };
 
-(window as any).__frostlineMock = mock;
+(window as any).__mothershipMock = mock;

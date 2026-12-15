@@ -1,4 +1,4 @@
-//! Turns Alienware Command Center off completely while Frostline runs.
+//! Turns Alienware Command Center off completely while Mothership runs.
 //!
 //! AWCC is hosted by a Windows service (newer versions: "DellTechHub"; older: "AWCCService")
 //! that spawns agents such as AWPerformance.UCSubAgent, which writes fan settings. We stop the
@@ -178,7 +178,7 @@ mod tests {
         for n in ["AWCC.SCSubAgent.exe", "AWPerformance.UCSubAgent.exe", "AlienFXSubAgent.exe", "GameEyeApp.exe", "AWCC.exe"] {
             assert!(is_awcc_process(n), "{n}");
         }
-        for n in ["frostline.exe", "explorer.exe", "AlienwareUpdate.exe", "awesome.exe"] {
+        for n in ["mothership.exe", "explorer.exe", "AlienwareUpdate.exe", "awesome.exe"] {
             assert!(!is_awcc_process(n), "{n}");
         }
     }

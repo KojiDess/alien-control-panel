@@ -1,13 +1,13 @@
 [package]
-name = "frostline"
+name = "mothership"
 version = "0.1.0"
 description = "Open-source fan, lighting and game-profile control center for Alienware laptops"
-authors = ["Frostline contributors"]
+authors = ["Mothership contributors"]
 license = "MIT"
 edition = "2021"
 
 [lib]
-name = "frostline_lib"
+name = "mothership_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

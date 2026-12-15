@@ -6,7 +6,7 @@ import { LaptopRender } from "./LaptopRender";
 import { Slider, Switch, useAct } from "./controls";
 import { api } from "../api";
 
-const PALETTE = ["#8ccbff", "#ffffff", "#ff3b30", "#ff9f0a", "#f2e14c", "#30d158", "#00c7be", "#bf5af2"];
+const PALETTE = ["#1fd3e6", "#ffffff", "#ff3b30", "#ff9f0a", "#f2e14c", "#30d158", "#2f6bff", "#bf5af2"];
 
 export function LightingEditor({ devices, value, onChange, settings, manage }: {
   devices: DeviceView[]; value: LightingSetting; onChange: (v: LightingSetting) => void; settings: Settings; manage?: boolean;
@@ -32,7 +32,7 @@ export function LightingEditor({ devices, value, onChange, settings, manage }: {
     return (
       <div className="card empty">
         <h3>No lighting controller found</h3>
-        <p style={{ margin: 0 }}>Frostline looks for AlienFX devices (USB vendor 187C, or a Darfon RGB keyboard). Older models with 9 or 12-byte reports are not supported yet</p>
+        <p style={{ margin: 0 }}>Mothership looks for AlienFX devices (USB vendor 187C, or a Darfon RGB keyboard). Older models with 9 or 12-byte reports are not supported yet</p>
       </div>
     );
 

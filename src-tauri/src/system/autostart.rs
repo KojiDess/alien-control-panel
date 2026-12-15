@@ -4,7 +4,7 @@
 use super::run;
 use anyhow::{bail, Result};
 
-const TASK: &str = "Frostline";
+const TASK: &str = "Mothership";
 
 pub fn is_enabled() -> bool {
     run("schtasks", &["/query", "/tn", TASK]).map(|o| o.status.success()).unwrap_or(false)

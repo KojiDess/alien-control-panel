@@ -110,7 +110,7 @@ pub fn spawn(on_tick: impl Fn(&Snapshot) + Send + 'static) -> EngineHandle {
     let snapshot = Arc::new(Mutex::new(Snapshot::default()));
     let snap = snapshot.clone();
     std::thread::Builder::new()
-        .name("frostline-engine".into())
+        .name("mothership-engine".into())
         .spawn(move || Engine::new().run(rx, snap, on_tick))
         .expect("engine thread");
     EngineHandle { tx, snapshot }
@@ -140,7 +140,7 @@ struct Engine {
 impl Engine {
     fn new() -> Self {
         let elevated = unsafe { IsUserAnAdmin() } != 0;
-        let force_sim = std::env::var_os("FROSTLINE_SIMULATE").is_some();
+        let force_sim = std::env::var_os("MOTHERSHIP_SIMULATE").is_some();
         let model = model_name();
         // Real interface first; it has to answer a discovery call, not just connect.
         let real = if force_sim {

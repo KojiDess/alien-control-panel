@@ -112,12 +112,12 @@ pub fn run() {
             });
             app.manage(engine);
 
-            let show = MenuItem::with_id(app, "show", "Open Frostline", true, None::<&str>)?;
+            let show = MenuItem::with_id(app, "show", "Open Mothership", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit (fans back to BIOS)", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &quit_item])?;
             TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().cloned().expect("icon"))
-                .tooltip("Frostline")
+                .tooltip("Mothership")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| match ev.id().as_ref() {
@@ -174,7 +174,7 @@ pub fn run() {
             game_image
         ])
         .build(tauri::generate_context!())
-        .expect("error while building Frostline");
+        .expect("error while building Mothership");
 
     app.run(|app, event| {
         if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {

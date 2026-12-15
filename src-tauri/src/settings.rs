@@ -1,4 +1,4 @@
-//! Persistent settings (%APPDATA%\Frostline\settings.json).
+//! Persistent settings (%APPDATA%\Mothership\settings.json).
 //!
 //! The Desktop profile applies when no game is running. A game profile overrides only the
 //! parts it sets (fans, lighting, turbo); anything left unset falls through to Desktop.
@@ -119,7 +119,7 @@ pub fn fan_map(m: &BTreeMap<String, FanSetting>) -> HashMap<u8, FanSetting> {
 
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("Frostline");
+    let dir = base.join("Mothership");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

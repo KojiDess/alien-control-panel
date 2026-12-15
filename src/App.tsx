@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Fan, Gamepad2, Lightbulb, Settings as Cog, Snowflake } from "lucide-react";
+import { Fan, Gamepad2, Lightbulb, Settings as Cog } from "lucide-react";
+import { Logo } from "./components/Logo";
 import type { Snapshot } from "./types";
 import { subscribe } from "./api";
 import { ToastHost } from "./components/controls";
@@ -27,7 +28,7 @@ export default function App() {
     <ToastHost>
       <div className="shell">
         <aside className="sidebar">
-          <div className="wordmark"><Snowflake size={18} strokeWidth={1.5} />Frostline</div>
+          <div className="wordmark"><Logo />Mothership</div>
           <nav className="nav">
             {NAV.map(({ id, label, icon: Icon }) => (
               <button key={id} aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}>

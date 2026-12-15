@@ -74,7 +74,7 @@ export function Thermals({ snap }: { snap: Snapshot }) {
         <div className="banner">
           <AlertTriangle size={16} strokeWidth={1.5} />
           <div>
-            <strong>Fan control is unavailable.</strong> {snap.thermal_error ?? "The AWCC thermal interface was not found."} Frostline needs an Alienware or Dell G-series laptop and has to run as administrator.
+            <strong>Fan control is unavailable.</strong> {snap.thermal_error ?? "The AWCC thermal interface was not found."} Mothership needs an Alienware or Dell G-series laptop and has to run as administrator.
           </div>
         </div>
       </div>
@@ -123,7 +123,7 @@ export function Thermals({ snap }: { snap: Snapshot }) {
             disabled={snap.in_control}
             onChange={(e) => act(api.setThermalProfile(Number(e.target.value)))}
           >
-            {snap.in_control && <option value="custom">Custom (Frostline)</option>}
+            {snap.in_control && <option value="custom">Custom (Mothership)</option>}
             {snap.thermal_profile != null && !snap.thermal_profiles.some((p) => p.id === snap.thermal_profile) && !snap.in_control && <option value={snap.thermal_profile}>{profileName}</option>}
             {snap.thermal_profiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
@@ -147,7 +147,7 @@ export function Thermals({ snap }: { snap: Snapshot }) {
             <Power size={18} strokeWidth={1.5} className="muted" />
             <div className="text">
               <div className="title">Stop Alienware Command Center</div>
-              <div className="desc">Stops {snap.kill.services.join(" and ") || "AWCC"} and closes its agents while Frostline runs, so nothing overrides your fans. Restored when you quit</div>
+              <div className="desc">Stops {snap.kill.services.join(" and ") || "AWCC"} and closes its agents while Mothership runs, so nothing overrides your fans. Restored when you quit</div>
               <div className="desc">{snap.kill.active ? `Blocked · ${snap.kill.kills} agent${snap.kill.kills === 1 ? "" : "s"} closed` : snap.kill.agents.length ? `Running: ${snap.kill.agents.join(", ")}` : "Not running"}</div>
             </div>
             <Switch label="Stop Alienware Command Center" checked={snap.kill.active} onChange={(on) => act(api.setKillSwitch(on))} />

@@ -21,7 +21,7 @@ export function FanEditor({ fan, value, onChange, sensors }: { fan: FanState; va
           </select>
         )}
       </div>
-      {value.mode === "bios" && <p className="hint" style={{ margin: 0 }}>The BIOS decides, as it would without Frostline</p>}
+      {value.mode === "bios" && <p className="hint" style={{ margin: 0 }}>The BIOS decides, as it would without Mothership</p>}
       {value.mode === "fixed" && (
         <div className="stack-sm">
           <div className="slider-row">
