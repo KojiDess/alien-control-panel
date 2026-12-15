@@ -1,0 +1,228 @@
+// Browser-only stand-in for the Rust engine, so the UI can be developed and previewed
+// without Tauri or Alienware hardware. Never used inside the app.
+import type { FanSetting, FanState, Snapshot } from "./types";
+
+const now = () => Date.now();
+
+function curveAt(curve: [number, number][], t: number) {
+  if (t <= curve[0][0]) return curve[0][1];
+  for (let i = 1; i < curve.length; i++) {
+    const [t0, v0] = curve[i - 1];
+    const [t1, v1] = curve[i];
+    if (t <= t1) return v0 + ((v1 - v0) * (t - t0)) / (t1 - t0);
+  }
+  return curve[curve.length - 1][1];
+}
+
+const fan = (id: number, label: string, max: number, rpm: number): FanState => ({
+  id, label, max, rpm, boost: 0, goal: null, status: "bios", overrides: 0, history: Array.from({ length: 90 }, () => [rpm, null]),
+});
+
+const s: Snapshot = {
+  simulated: true,
+  elevated: false,
+  model: "Alienware m15 R6",
+  thermal_error: null,
+  fans: [fan(0x32, "CPU fan", 4900, 2290), fan(0x33, "GPU fan", 5100, 2610)],
+  sensors: [
+    { id: 1, label: "CPU", celsius: 71 },
+    { id: 6, label: "GPU", celsius: 58 },
+  ],
+  thermal_profiles: [
+    { id: 0xa0, name: "Balanced" },
+    { id: 0xa1, name: "Balanced performance" },
+    { id: 0xa2, name: "Cool" },
+    { id: 0xa3, name: "Quiet" },
+    { id: 0xa4, name: "Performance" },
+  ],
+  thermal_profile: 0xa0,
+  gmode: 0,
+  failsafe: false,
+  in_control: false,
+  kill: { active: false, kills: 0, agents: ["AWCC.SCSubAgent.exe", "AWPerformance.UCSubAgent.exe"], services: ["DellTechHub"] },
+  turbo: { off: false, original: "Aggressive" },
+  lighting: [
+    {
+      key: "187c:0550", name: "Lighting controller", api: "V4", mapped: true,
+      lights: [
+        { id: 0, name: "Back right", keyboard: false },
+        { id: 1, name: "Back left", keyboard: false },
+        { id: 2, name: "Power button", keyboard: false },
+        { id: 3, name: "Alien head", keyboard: false },
+        { id: 4, name: "Keyboard left", keyboard: true },
+        { id: 5, name: "Keyboard center-left", keyboard: true },
+        { id: 6, name: "Keyboard center-right", keyboard: true },
+        { id: 7, name: "Keyboard right", keyboard: true },
+      ],
+    },
+  ],
+  settings: {
+    desktop: {
+      fans: {},
+      lighting: {
+        brightness: 80,
+        colors: {
+          "187c:0550/0": "#3aa0ff", "187c:0550/1": "#3aa0ff", "187c:0550/2": "#e8f1ff", "187c:0550/3": "#3aa0ff",
+          "187c:0550/4": "#1f6fd1", "187c:0550/5": "#3aa0ff", "187c:0550/6": "#3aa0ff", "187c:0550/7": "#1f6fd1",
+        },
+      },
+      turbo_off: false,
+    },
+    games: {
+      "steam:1091500": { enabled: true, fans: { "50": { mode: "fixed", target: 80, curve: [], sensor: null } }, lighting: { brightness: 100, colors: { "187c:0550/4": "#f2e14c", "187c:0550/5": "#f2e14c", "187c:0550/6": "#f2e14c", "187c:0550/7": "#f2e14c" } }, turbo_off: null },
+    },
+    manual_games: [],
+    hidden_games: [],
+    light_meta: {},
+    extra_lights: {},
+    kill_awcc: false,
+    close_to_tray: true,
+    start_with_windows: false,
+  },
+  games: [
+    { id: "steam:1091500", name: "Cyberpunk 2077", source: "Steam", dir: "D:\\SteamLibrary\\steamapps\\common\\Cyberpunk 2077", exe: null, has_image: false },
+    { id: "steam:570", name: "Dota 2", source: "Steam", dir: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\dota 2 beta", exe: null, has_image: false },
+    { id: "epic:Fortnite", name: "Fortnite", source: "Epic Games", dir: "C:\\Program Files\\Epic Games\\Fortnite", exe: null, has_image: false },
+    { id: "steam:1245620", name: "Elden Ring", source: "Steam", dir: "D:\\SteamLibrary\\steamapps\\common\\ELDEN RING", exe: null, has_image: false },
+    { id: "xbox:forza horizon 5", name: "Forza Horizon 5", source: "Xbox", dir: "C:\\XboxGames\\Forza Horizon 5\\Content", exe: null, has_image: false },
+    { id: "riot:valorant", name: "VALORANT", source: "Riot Games", dir: "C:\\Riot Games\\VALORANT", exe: null, has_image: false },
+  ],
+  running_game: null,
+  active_profile: "desktop",
+  activity: [],
+};
+
+const log = (m: string) => {
+  s.activity = [[now(), m] as [number, string], ...s.activity].slice(0, 40);
+};
+log("Simulator: 2 fans, 2 sensors, 5 thermal profiles");
+log("Game library: 6 games found");
+
+const listeners = new Set<(s: Snapshot) => void>();
+const emit = () => {
+  const copy = structuredClone(s);
+  listeners.forEach((f) => f(copy));
+};
+
+const sensorFor = (id: number) => (id === 0x33 ? 6 : 1);
+
+function settingFor(id: number): FanSetting | undefined {
+  const g = s.running_game ? s.settings.games[s.running_game] : undefined;
+  const fans = g?.enabled && g.fans ? g.fans : s.settings.desktop.fans;
+  return fans[String(id)];
+}
+
+let t = 0;
+setInterval(() => {
+  t++;
+  s.sensors[0].celsius = Math.round(68 + 6 * Math.sin(t / 9) + Math.random() * 2);
+  s.sensors[1].celsius = Math.round(56 + 4 * Math.sin(t / 13) + Math.random() * 2);
+  const manual = s.fans.some((f) => (settingFor(f.id)?.mode ?? "bios") !== "bios");
+  s.in_control = manual;
+  if (manual) s.thermal_profile = 0;
+  else if (s.thermal_profile === 0) s.thermal_profile = 0xa0;
+  for (const f of s.fans) {
+    const set = settingFor(f.id);
+    const temp = s.sensors.find((x) => x.id === (set?.sensor ?? sensorFor(f.id)))!.celsius;
+    const bios = temp > 60 ? f.max * 0.47 : 1500;
+    let goal: number | null = null;
+    if (set && set.mode !== "bios") {
+      const pct = set.mode === "fixed" ? set.target : curveAt(set.curve, temp);
+      goal = Math.round((f.max * pct) / 100);
+    }
+    const aim = goal ?? bios;
+    f.rpm = Math.round(f.rpm + (aim - f.rpm) * 0.35 + (Math.random() - 0.5) * 30);
+    f.goal = goal;
+    f.boost = goal ? Math.max(0, Math.min(255, Math.round(((goal - 1500) / (f.max - 1500)) * 255))) : 0;
+    f.status = goal == null ? "bios" : Math.abs(f.rpm - goal) / f.max < 0.04 ? "locked" : "tracking";
+    f.history = [...f.history.slice(1), [f.rpm, goal]];
+  }
+  emit();
+}, 1000);
+
+export const mock = {
+  subscribe(fn: (s: Snapshot) => void) {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  },
+  invoke(cmd: string, a: Record<string, any> = {}): unknown {
+    switch (cmd) {
+      case "snapshot":
+        return structuredClone(s);
+      case "set_fan":
+        s.settings.desktop.fans[String(a.id)] = a.setting;
+        break;
+      case "set_thermal_profile":
+        if (s.in_control) throw "Set every fan back to BIOS before choosing a thermal profile";
+        s.thermal_profile = a.id;
+        log(`Thermal profile: ${s.thermal_profiles.find((p) => p.id === a.id)?.name}`);
+        break;
+      case "restore_bios":
+        for (const k of Object.keys(s.settings.desktop.fans)) s.settings.desktop.fans[k].mode = "bios";
+        log("All fans set to BIOS control");
+        break;
+      case "set_kill_switch":
+        s.kill.active = a.on;
+        s.settings.kill_awcc = a.on;
+        if (a.on) {
+          s.kill.kills += s.kill.agents.length;
+          s.kill.agents = [];
+        } else s.kill.agents = ["AWCC.SCSubAgent.exe", "AWPerformance.UCSubAgent.exe"];
+        log(a.on ? "Kill switch on: Alienware Command Center stopped and blocked" : "Kill switch off: Alienware Command Center restored");
+        break;
+      case "set_turbo_off":
+        s.settings.desktop.turbo_off = a.off;
+        s.turbo.off = a.off;
+        log(a.off ? "Turbo Boost off: the CPU stays at its base clock" : "Turbo Boost back on (Aggressive)");
+        break;
+      case "set_lighting":
+        s.settings.desktop.lighting = a.setting;
+        break;
+      case "set_light_meta":
+        s.settings.light_meta[a.key] = a.meta;
+        for (const d of s.lighting) for (const l of d.lights) {
+          const m = s.settings.light_meta[`${d.key}/${l.id}`];
+          if (m?.name) l.name = m.name;
+          if (m?.keyboard != null) l.keyboard = m.keyboard;
+        }
+        break;
+      case "add_light": {
+        const d = s.lighting.find((x) => x.key === a.device);
+        if (d && !d.lights.some((l) => l.id === a.id)) d.lights.push({ id: a.id, name: `Light ${a.id + 1}`, keyboard: false });
+        break;
+      }
+      case "identify_light":
+        log(`Flashing light ${a.id + 1}`);
+        break;
+      case "set_game_profile":
+        s.settings.games[a.id] = a.profile;
+        break;
+      case "add_game": {
+        const name = String(a.exe).split("\\").pop()!.replace(/\.exe$/i, "");
+        s.games = [...s.games, { id: `manual:${a.exe}`, name, source: "Added by you", dir: String(a.exe).replace(/\\[^\\]+$/, ""), exe: a.exe, has_image: false }];
+        break;
+      }
+      case "hide_game":
+        s.settings.hidden_games = a.hide ? [...s.settings.hidden_games, a.id] : s.settings.hidden_games.filter((h) => h !== a.id);
+        break;
+      case "rescan_games":
+        log(`Game library: ${s.games.length} games found`);
+        break;
+      case "set_app_options":
+        s.settings.close_to_tray = a.closeToTray;
+        s.settings.start_with_windows = a.startWithWindows;
+        break;
+      case "game_image":
+        return null;
+    }
+    s.active_profile = s.running_game && s.settings.games[s.running_game]?.enabled ? s.running_game : "desktop";
+    setTimeout(emit, 0);
+    return undefined;
+  },
+  /** Dev helper: pretend a game started. */
+  run(id: string | null) {
+    s.running_game = id;
+  },
+};
+
+(window as any).__frostlineMock = mock;

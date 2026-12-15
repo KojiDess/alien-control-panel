@@ -1,51 +1,66 @@
-import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
-import "./App.css";
+import { useEffect, useState } from "react";
+import { Fan, Gamepad2, Lightbulb, Settings as Cog, Snowflake } from "lucide-react";
+import type { Snapshot } from "./types";
+import { subscribe } from "./api";
+import { ToastHost } from "./components/controls";
+import { Thermals } from "./pages/Thermals";
+import { Lighting } from "./pages/Lighting";
+import { Games } from "./pages/Games";
+import { SettingsPage } from "./pages/Settings";
 
-function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+type Page = "thermals" | "lighting" | "games" | "settings";
+const NAV: { id: Page; label: string; icon: typeof Fan }[] = [
+  { id: "thermals", label: "Thermals", icon: Fan },
+  { id: "lighting", label: "Lighting", icon: Lightbulb },
+  { id: "games", label: "Games", icon: Gamepad2 },
+  { id: "settings", label: "Settings", icon: Cog },
+];
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
-  }
+export default function App() {
+  const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [page, setPage] = useState<Page>("thermals");
+  useEffect(() => subscribe(setSnap), []);
 
+  const game = snap && snap.active_profile !== "desktop" ? snap.games.find((g) => g.id === snap.active_profile) : undefined;
+  const cpu = snap?.sensors[0];
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
-
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
+    <ToastHost>
+      <div className="shell">
+        <aside className="sidebar">
+          <div className="wordmark"><Snowflake size={18} strokeWidth={1.5} />Frostline</div>
+          <nav className="nav">
+            {NAV.map(({ id, label, icon: Icon }) => (
+              <button key={id} aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}>
+                <Icon size={16} strokeWidth={1.5} />
+                {label}
+                {id === "thermals" && cpu && <span className="count mono muted">{cpu.celsius}°</span>}
+              </button>
+            ))}
+          </nav>
+          {snap && (
+            <div className="side-foot">
+              <div className="row secondary" style={{ fontSize: 13 }}>
+                <span className={`dot ${game ? "live" : snap.in_control ? "accent" : ""}`} />
+                {game ? game.name : "Desktop profile"}
+              </div>
+              <div className="mono muted">{snap.simulated ? "Simulator" : snap.model}</div>
+            </div>
+          )}
+        </aside>
+        <main className="main">
+          {!snap ? (
+            <div className="page"><p className="hint">Connecting to the hardware…</p></div>
+          ) : page === "thermals" ? (
+            <Thermals snap={snap} />
+          ) : page === "lighting" ? (
+            <Lighting snap={snap} />
+          ) : page === "games" ? (
+            <Games snap={snap} />
+          ) : (
+            <SettingsPage snap={snap} />
+          )}
+        </main>
       </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-    </main>
+    </ToastHost>
   );
 }
-
-export default App;

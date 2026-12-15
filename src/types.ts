@@ -1,0 +1,119 @@
+export type FanMode = "bios" | "fixed" | "curve";
+export type FanStatus = "bios" | "locked" | "tracking" | "floor" | "ceiling" | "minimum";
+
+export interface FanSetting {
+  mode: FanMode;
+  target: number;
+  curve: [number, number][];
+  sensor: number | null;
+}
+
+export interface FanState {
+  id: number;
+  label: string;
+  max: number;
+  rpm: number;
+  boost: number;
+  goal: number | null;
+  status: FanStatus;
+  overrides: number;
+  history: [number, number | null][];
+}
+
+export interface SensorState {
+  id: number;
+  label: string;
+  celsius: number;
+}
+
+export interface LightingSetting {
+  brightness: number;
+  colors: Record<string, string>;
+}
+
+export interface Profile {
+  fans: Record<string, FanSetting>;
+  lighting: LightingSetting;
+  turbo_off: boolean;
+}
+
+export interface GameProfile {
+  enabled: boolean;
+  fans: Record<string, FanSetting> | null;
+  lighting: LightingSetting | null;
+  turbo_off: boolean | null;
+}
+
+export interface LightMeta {
+  name: string | null;
+  keyboard: boolean | null;
+}
+
+export interface Settings {
+  desktop: Profile;
+  games: Record<string, GameProfile>;
+  manual_games: { id: string; name: string; exe: string }[];
+  hidden_games: string[];
+  light_meta: Record<string, LightMeta>;
+  extra_lights: Record<string, number[]>;
+  kill_awcc: boolean;
+  close_to_tray: boolean;
+  start_with_windows: boolean;
+}
+
+export interface Game {
+  id: string;
+  name: string;
+  source: string;
+  dir: string;
+  exe: string | null;
+  has_image: boolean;
+}
+
+export interface LightInfo {
+  id: number;
+  name: string;
+  keyboard: boolean;
+}
+
+export interface DeviceView {
+  key: string;
+  name: string;
+  api: "V4" | "V5" | "V6";
+  mapped: boolean;
+  lights: LightInfo[];
+}
+
+export interface Snapshot {
+  simulated: boolean;
+  elevated: boolean;
+  model: string;
+  thermal_error: string | null;
+  fans: FanState[];
+  sensors: SensorState[];
+  thermal_profiles: { id: number; name: string }[];
+  thermal_profile: number | null;
+  gmode: number | null;
+  failsafe: boolean;
+  in_control: boolean;
+  kill: { active: boolean; kills: number; agents: string[]; services: string[] };
+  turbo: { off: boolean; original: string | null };
+  lighting: DeviceView[];
+  settings: Settings;
+  games: Game[];
+  running_game: string | null;
+  active_profile: string;
+  activity: [number, string][];
+}
+
+export const DEFAULT_CURVE: [number, number][] = [
+  [40, 25],
+  [55, 35],
+  [70, 55],
+  [80, 75],
+  [90, 100],
+];
+
+export const defaultFan = (): FanSetting => ({ mode: "bios", target: 50, curve: DEFAULT_CURVE.map((p) => [...p] as [number, number]), sensor: null });
+
+export const lightKey = (device: string, id: number) => `${device}/${id}`;

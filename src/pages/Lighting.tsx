@@ -1,0 +1,22 @@
+import type { LightingSetting, Snapshot } from "../types";
+import { api } from "../api";
+import { LightingEditor } from "../components/LightingEditor";
+import { useAct, useDraft } from "../components/controls";
+
+export function Lighting({ snap }: { snap: Snapshot }) {
+  const act = useAct();
+  const [draft, setDraft] = useDraft<LightingSetting>(snap.settings.desktop.lighting, (v) => act(api.setLighting(v)), 120);
+  const game = snap.active_profile !== "desktop" ? snap.games.find((g) => g.id === snap.active_profile) : undefined;
+  const gameLight = game && snap.settings.games[game.id]?.lighting;
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <h1>Lighting</h1>
+          <p>{gameLight ? `${game!.name} is running with its own colors. These are the Desktop colors, used when it closes` : "Desktop colors, used when no game profile changes them"}</p>
+        </div>
+      </div>
+      <LightingEditor devices={snap.lighting} value={draft} onChange={setDraft} settings={snap.settings} manage />
+    </div>
+  );
+}
