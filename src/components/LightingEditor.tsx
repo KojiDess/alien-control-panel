@@ -1,10 +1,13 @@
 import { useState } from "react";
-import { Crosshair, Keyboard, Plus } from "lucide-react";
+import { Crosshair, Keyboard, Lightbulb, Plus } from "lucide-react";
 import type { DeviceView, LightingSetting, Settings } from "../types";
 import { lightKey } from "../types";
 import { LaptopRender } from "./LaptopRender";
 import { Slider, Switch, useAct } from "./controls";
 import { api } from "../api";
+
+/** Rear lights: named "Back …" or "Rear …" in the light maps, or by the user on unmapped models */
+const isBackLight = (name: string, keyboard: boolean) => !keyboard && /\b(back|rear)\b/i.test(name);
 
 const PALETTE = ["#1fd3e6", "#ffffff", "#ff3b30", "#ff9f0a", "#f2e14c", "#30d158", "#2f6bff", "#bf5af2"];
 
@@ -27,6 +30,7 @@ export function LightingEditor({ devices, value, onChange, settings, manage }: {
     onChange({ ...value, colors });
   };
   const keyboardKeys = all.filter((x) => x.light.keyboard).map((x) => x.key);
+  const backKeys = all.filter((x) => isBackLight(x.light.name, x.light.keyboard)).map((x) => x.key);
 
   if (!devices.length)
     return (
@@ -44,7 +48,7 @@ export function LightingEditor({ devices, value, onChange, settings, manage }: {
         </div>
         {devices.some((d) => !d.mapped) && (
           <p className="hint" style={{ margin: 0 }}>
-            This model has no light map yet, so lights are numbered. Use Identify to find each one, then rename it and mark keyboard zones
+            This model has no light map yet, so lights are numbered. Use Identify to find each one, then rename it and mark keyboard zones. Name rear lights Back or Rear to use Whole back lighting
           </p>
         )}
       </div>
@@ -84,13 +88,17 @@ export function LightingEditor({ devices, value, onChange, settings, manage }: {
               <span className="mono secondary" style={{ flex: 1 }}>{color ?? "off"}</span>
               <button className="btn small ghost" onClick={() => setColors([cur.key], null)}>Turn off</button>
             </div>
-            <div className="inline" style={{ marginTop: 8 }}>
-              {keyboardKeys.length > 1 && cur.light.keyboard && color && (
-                <button className="btn small" onClick={() => setColors(keyboardKeys, color)}>
+            <div className="stack-sm" style={{ marginTop: 8 }}>
+              <span className="secondary" style={{ fontSize: 13 }}>{color ? "Use this color on" : "Turn off"}</span>
+              <div className="inline" style={{ flexWrap: "wrap" }}>
+                <button className="btn small" disabled={!keyboardKeys.length} title={keyboardKeys.length ? undefined : "No light is marked as part of the keyboard"} onClick={() => setColors(keyboardKeys, color ?? null)}>
                   <Keyboard size={14} strokeWidth={1.5} /> Whole keyboard
                 </button>
-              )}
-              {color && <button className="btn small" onClick={() => setColors(all.map((x) => x.key), color)}>Every light</button>}
+                <button className="btn small" disabled={!backKeys.length} title={backKeys.length ? undefined : "No light is named Back or Rear"} onClick={() => setColors(backKeys, color ?? null)}>
+                  <Lightbulb size={14} strokeWidth={1.5} /> Whole back lighting
+                </button>
+                <button className="btn small" onClick={() => setColors(all.map((x) => x.key), color ?? null)}>Every light</button>
+              </div>
             </div>
             {manage && (
               <div className="inline" style={{ justifyContent: "space-between", marginTop: 8 }}>
