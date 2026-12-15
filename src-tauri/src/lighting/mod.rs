@@ -41,6 +41,32 @@ struct Device {
     hid: Option<hid::HidDevice>,
     feature_len: usize,
     v6_ready: bool,
+    /// Effects send ~30 frames a second: log a failing send once, not every frame.
+    errors: ErrorGate,
+    /// v4 brightness already on the device, so frames don't resend it.
+    last_brightness: Option<u8>,
+}
+
+/// Lets an error through only when it differs from the last one; a success re-arms it.
+#[derive(Default)]
+pub struct ErrorGate {
+    last: Option<String>,
+}
+
+impl ErrorGate {
+    pub fn report(&mut self, err: Option<&str>) -> bool {
+        match err {
+            None => {
+                self.last = None;
+                false
+            }
+            Some(e) if self.last.as_deref() == Some(e) => false,
+            Some(e) => {
+                self.last = Some(e.to_string());
+                true
+            }
+        }
+    }
 }
 
 pub fn light_key(device: &str, id: u8) -> String {
@@ -110,6 +136,8 @@ impl Lighting {
                 hid: None,
                 feature_len: 0,
                 v6_ready: false,
+                errors: ErrorGate::default(),
+                last_brightness: None,
             });
         } else {
             for info in hid::enumerate(&[0x187C, 0x0D62]) {
@@ -140,6 +168,8 @@ impl Lighting {
                     hid,
                     feature_len: info.feature_len as usize,
                     v6_ready: false,
+                    errors: ErrorGate::default(),
+                    last_brightness: None,
                 });
             }
         }
@@ -184,8 +214,13 @@ impl Lighting {
                 }
             }
             let ids: Vec<u8> = lights.iter().map(|l| l.id).collect();
-            if let Err(e) = send(d, &colors, &ids, setting.brightness) {
-                activity::push(format!("Lighting {}: {e}", d.key));
+            let result = send(d, &colors, &ids, setting.brightness);
+            if result.is_err() {
+                d.last_brightness = None; // resend it once the device answers again
+            }
+            let err = result.err().map(|e| e.to_string());
+            if d.errors.report(err.as_deref()) {
+                activity::push(format!("Lighting {}: {}", d.key, err.unwrap_or_default()));
             }
         }
     }
@@ -237,18 +272,10 @@ fn send(d: &mut Device, colors: &[(u8, Rgb)], all_ids: &[u8], brightness: u8) ->
     match d.api {
         Api::V4 => {
             wait_ready_v4(h);
-            for p in v4::reset() {
+            for p in v4_reports(colors, all_ids, brightness, d.last_brightness) {
                 h.set_output_report(&p)?;
             }
-            for (c, ids) in group_by_color(colors) {
-                for p in v4::set_color(&ids, c) {
-                    h.set_output_report(&p)?;
-                }
-            }
-            h.set_output_report(&v4::apply())?;
-            for p in v4::brightness(all_ids, brightness) {
-                h.set_output_report(&p)?;
-            }
+            d.last_brightness = Some(brightness);
         }
         Api::V5 => {
             let len = d.feature_len;
@@ -264,13 +291,38 @@ fn send(d: &mut Device, colors: &[(u8, Rgb)], all_ids: &[u8], brightness: u8) ->
                 h.write(&v6::init())?;
                 d.v6_ready = true;
             }
-            for (c, ids) in group_by_color(colors) {
+            for (c, ids) in v6_groups(colors, all_ids) {
                 let mask = ids.iter().filter(|&&i| i < 8).fold(0u8, |m, &i| m | 1 << i);
                 h.write(&v6::set_color(mask, c, brightness))?;
             }
         }
     }
     Ok(())
+}
+
+/// One v4 lighting program: reset, a color per group, apply, then brightness only when it
+/// changed (an effect sends ~30 of these a second).
+fn v4_reports(colors: &[(u8, Rgb)], all_ids: &[u8], brightness: u8, last_brightness: Option<u8>) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = v4::reset().into_iter().collect();
+    for (c, ids) in group_by_color(colors) {
+        out.extend(v4::set_color(&ids, c));
+    }
+    out.push(v4::apply());
+    if last_brightness != Some(brightness) {
+        out.extend(v4::brightness(all_ids, brightness));
+    }
+    out
+}
+
+/// v6 only changes the lights it is told about: lights without a color get black, or a
+/// light switched off would keep its last color (say, a rainbow wave hue).
+fn v6_groups(colors: &[(u8, Rgb)], all_ids: &[u8]) -> Vec<(Rgb, Vec<u8>)> {
+    let mut groups = group_by_color(colors);
+    let off: Vec<u8> = all_ids.iter().copied().filter(|id| !colors.iter().any(|(c, _)| c == id)).collect();
+    if !off.is_empty() {
+        groups.push(((0, 0, 0), off));
+    }
+    groups
 }
 
 fn wait_ready_v4(h: &hid::HidDevice) {
@@ -296,6 +348,33 @@ fn group_by_color(colors: &[(u8, Rgb)]) -> Vec<(Rgb, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_are_logged_once_until_they_change() {
+        let mut g = ErrorGate::default();
+        assert!(g.report(Some("busy")));
+        assert!(!g.report(Some("busy")), "same error, every frame: logged once");
+        assert!(g.report(Some("gone")));
+        assert!(!g.report(None));
+        assert!(g.report(Some("gone")), "after a success the next error is news again");
+    }
+
+    #[test]
+    fn v6_blanks_lights_without_color() {
+        let groups = v6_groups(&[(0, (255, 0, 0))], &[0, 1, 2]);
+        assert!(groups.contains(&((255, 0, 0), vec![0])));
+        assert!(groups.contains(&((0, 0, 0), vec![1, 2])));
+    }
+
+    #[test]
+    fn v4_skips_unchanged_brightness() {
+        let colors = [(4, (255, 0, 0)), (5, (0, 255, 0))];
+        let fresh = v4_reports(&colors, &[4, 5], 80, None);
+        let same = v4_reports(&colors, &[4, 5], 80, Some(80));
+        let changed = v4_reports(&colors, &[4, 5], 50, Some(80));
+        assert_eq!(fresh.len(), same.len() + 1);
+        assert_eq!(fresh.len(), changed.len());
+    }
 
     #[test]
     fn order_puts_keyboard_first_left_to_right() {

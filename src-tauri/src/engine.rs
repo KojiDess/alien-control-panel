@@ -100,6 +100,14 @@ pub enum KeyAction {
 
 const VK_ESCAPE: u16 = 0x1B;
 
+/// The lighting with its effect stopped: what the lights should show once Alien Panel
+/// stops animating them (quit, update).
+pub fn at_rest(l: &LightingSetting) -> LightingSetting {
+    let mut r = l.clone();
+    r.effect.kind = crate::settings::EffectKind::Static;
+    r
+}
+
 /// About 30 frames a second for lighting effects.
 const FRAME: Duration = Duration::from_millis(33);
 
@@ -640,6 +648,9 @@ impl Engine {
     }
 
     fn shutdown(&mut self) {
+        // Don't leave the lights frozen on a random effect frame.
+        let rest = at_rest(&self.active().light);
+        self.lighting.apply(&rest, &self.settings, true);
         self.restore_preset(None);
         if let Some(t) = self.thermal.as_mut() {
             t.ctl.release(t.dev.as_mut());
@@ -706,6 +717,17 @@ fn refresh_processes(sys: &mut System) {
 #[cfg(test)]
 mod layer_tests {
     use super::*;
+
+    #[test]
+    fn lights_come_to_rest_on_their_own_colors() {
+        let mut l = LightingSetting::default();
+        l.colors.insert("a".into(), "#ff0000".into());
+        l.effect.kind = crate::settings::EffectKind::Wave;
+        let r = at_rest(&l);
+        assert_eq!(r.effect.kind, crate::settings::EffectKind::Static);
+        assert_eq!(r.colors, l.colors);
+        assert_eq!(r.brightness, l.brightness);
+    }
     use crate::settings::FanMode;
     use std::collections::BTreeMap;
 

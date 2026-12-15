@@ -158,6 +158,21 @@ fn main_exe(dir: &Path, name: &str) -> Option<PathBuf> {
     found.into_iter().max_by_key(|(_, size)| *size).map(|(p, _)| p)
 }
 
+static EXE_CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Option<PathBuf>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// `main_exe`, remembered per folder so each library folder is searched once per session.
+pub fn main_exe_cached(dir: &Path, name: &str) -> Option<PathBuf> {
+    if let Some(hit) = EXE_CACHE.lock().ok().and_then(|c| c.get(dir).cloned()) {
+        return hit;
+    }
+    let found = main_exe(dir, name);
+    if let Ok(mut c) = EXE_CACHE.lock() {
+        c.insert(dir.to_path_buf(), found.clone());
+    }
+    found
+}
+
 /// Give every game without Steam art the best picture available.
 pub fn fill(games: &mut [Game]) {
     let awcc = awcc_covers();
@@ -171,12 +186,16 @@ pub fn fill(games: &mut [Game]) {
                 "Riot Games" => riot_icon(g).map(|p| (p, Art::Logo)),
                 _ => None,
             })
-            .or_else(|| {
-                g.exe.as_ref().map(PathBuf::from).filter(|p| p.is_file()).or_else(|| main_exe(&dir, &g.name)).map(|p| (p, Art::Logo))
-            });
+            .or_else(|| g.exe.as_ref().map(PathBuf::from).filter(|p| p.is_file()).map(|p| (p, Art::Logo)));
         if let Some((p, art)) = found {
             g.image = Some(p);
             g.art = Some(art);
+            g.has_image = true;
+        } else if dir.is_dir() {
+            // Searching the folder for the exe is slow on big libraries: leave it to the
+            // image request, which runs off the engine thread.
+            g.icon_dir = Some(dir);
+            g.art = Some(Art::Logo);
             g.has_image = true;
         }
     }
@@ -309,6 +328,20 @@ mod tests {
         std::fs::write(d.join("SplashScreen.png"), b"x").unwrap();
         assert_eq!(xbox_art(&d), Some((d.join("SplashScreen.png"), Art::Cover)), "missing override is skipped");
         assert_eq!(xbox_art(&tmp("xbox-empty")), None);
+    }
+
+    #[test]
+    fn fallback_icon_resolves_lazily() {
+        let d = tmp("lazy");
+        std::fs::copy(r"C:\Windows\explorer.exe", d.join("ZzTestGame.exe")).unwrap();
+        let mut games = vec![crate::games::game("ubisoft:zz".into(), "ZzTestGame".into(), "Ubisoft Connect", d.clone(), None, None)];
+        fill(&mut games);
+        let g = &games[0];
+        assert!(g.image.is_none(), "no folder walk while scanning");
+        assert_eq!(g.icon_dir.as_deref(), Some(d.as_path()));
+        assert!(g.has_image);
+        assert_eq!(g.art, Some(Art::Logo));
+        assert!(crate::games::image_data_url(g).unwrap().starts_with("data:image/png;base64,"));
     }
 
     #[test]

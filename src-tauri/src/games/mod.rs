@@ -25,12 +25,15 @@ pub struct Game {
     pub has_image: bool,
     /// What kind of picture `image` is, so the UI can fit logos instead of cropping them.
     pub art: Option<art::Art>,
+    /// Folder to look for the game's exe icon in, when the picture is found lazily.
+    #[serde(skip)]
+    pub icon_dir: Option<PathBuf>,
 }
 
 fn game(id: String, name: String, source: &str, dir: PathBuf, exe: Option<String>, image: Option<PathBuf>) -> Game {
     let has_image = image.is_some();
     let art = image.as_ref().map(|_| art::Art::Cover);
-    Game { id, name, source: source.into(), dir: dir.to_string_lossy().into_owned(), exe, image, has_image, art }
+    Game { id, name, source: source.into(), dir: dir.to_string_lossy().into_owned(), exe, image, has_image, art, icon_dir: None }
 }
 
 pub fn scan(manual: &[ManualGame]) -> Vec<Game> {
@@ -205,7 +208,15 @@ fn riot() -> Vec<Game> {
 }
 
 pub fn image_data_url(g: &Game) -> Option<String> {
-    let p = g.image.as_ref()?;
+    let found;
+    let p = match (&g.image, &g.icon_dir) {
+        (Some(p), _) => p,
+        (None, Some(dir)) => {
+            found = art::main_exe_cached(dir, &g.name)?;
+            &found
+        }
+        _ => return None,
+    };
     let (mime, bytes) = if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
         ("image/png", art::exe_icon_png(p)?)
     } else {
