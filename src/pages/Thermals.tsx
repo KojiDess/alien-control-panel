@@ -119,13 +119,12 @@ export function Thermals({ snap }: { snap: Snapshot }) {
           <div className="label">Thermal profile</div>
           <select
             className="select" style={{ marginTop: 8, width: "100%" }} aria-label="Thermal profile"
-            value={snap.in_control ? "custom" : String(snap.thermal_profile ?? "")}
+            value={String(snap.in_control ? 0 : snap.thermal_profile ?? "")}
             disabled={snap.in_control}
             onChange={(e) => act(api.setThermalProfile(Number(e.target.value)))}
           >
-            {snap.in_control && <option value="custom">Custom (Alien Panel)</option>}
-            {snap.thermal_profile != null && !snap.thermal_profiles.some((p) => p.id === snap.thermal_profile) && !snap.in_control && <option value={snap.thermal_profile}>{profileName}</option>}
-            {snap.thermal_profiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            {snap.thermal_profile != null && !snap.thermal_profiles.some((p) => p.id === snap.thermal_profile) && <option value={snap.thermal_profile}>{profileName}</option>}
+            {snap.thermal_profiles.map((p) => <option key={p.id} value={p.id}>{p.id === 0 && snap.in_control ? "Custom (Alien Panel)" : p.name}</option>)}
           </select>
           <div className="sub">{snap.in_control ? "Set fans to BIOS to choose one" : "Used while every fan is on BIOS"}</div>
         </div>

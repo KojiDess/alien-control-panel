@@ -29,11 +29,12 @@ const s: Snapshot = {
     { id: 6, label: "GPU", celsius: 58 },
   ],
   thermal_profiles: [
-    { id: 0xa0, name: "Balanced" },
-    { id: 0xa1, name: "Balanced performance" },
-    { id: 0xa2, name: "Cool" },
     { id: 0xa3, name: "Quiet" },
-    { id: 0xa4, name: "Performance" },
+    { id: 0xa2, name: "Cool" },
+    { id: 0xa0, name: "Balanced" },
+    { id: 0xa1, name: "Performance" },
+    { id: 0xa4, name: "Max" },
+    { id: 0x00, name: "Custom" },
   ],
   thermal_profile: 0xa0,
   gmode: 0,
@@ -95,7 +96,7 @@ const s: Snapshot = {
 const log = (m: string) => {
   s.activity = [[now(), m] as [number, string], ...s.activity].slice(0, 40);
 };
-log("Simulator: 2 fans, 2 sensors, 5 thermal profiles");
+log("Simulator: 2 fans, 2 sensors, 6 thermal profiles");
 log("Game library: 6 games found");
 
 const listeners = new Set<(s: Snapshot) => void>();

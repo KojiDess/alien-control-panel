@@ -79,14 +79,29 @@ pub fn profile_name(id: u8) -> String {
         0x00 => "Custom",
         0x96 | 0xA3 => "Quiet",
         0x97 | 0xA0 => "Balanced",
-        0x98 | 0xA1 => "Balanced performance",
-        0x99 | 0xA4 => "Performance",
+        0x98 | 0xA1 => "Performance",
+        0x99 | 0xA4 => "Max",
         0xA2 => "Cool",
         0xA5 => "Low power",
         0xAB => "G-Mode",
         _ => return format!("Profile {id:#04x}"),
     }
     .to_string()
+}
+
+/// Quietest first, loudest last; Custom always at the bottom.
+pub fn profile_rank(id: u8) -> u8 {
+    match id {
+        0xA5 => 0,        // Low power
+        0x96 | 0xA3 => 1, // Quiet
+        0xA2 => 2,        // Cool
+        0x97 | 0xA0 => 3, // Balanced
+        0x98 | 0xA1 => 4, // Performance
+        0x99 | 0xA4 => 5, // Max
+        0xAB => 6,        // G-Mode
+        0x00 => 255,      // Custom
+        _ => 200,
+    }
 }
 
 /// What the BIOS says this machine has.
@@ -115,12 +130,21 @@ pub fn discover(dev: &mut dyn ThermalBackend) -> Result<Inventory> {
     let sensors = ids.iter().skip(nf).take(nt).copied().collect();
     let mut profiles = vec![PROFILE_CUSTOM];
     profiles.extend(ids.iter().skip(nf + nt + nu).copied().filter(|p| *p != PROFILE_CUSTOM));
+    profiles.sort_by_key(|&p| (profile_rank(p), p));
     Ok(Inventory { fans, sensors, profiles })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiles_sort_quiet_to_loud_custom_last() {
+        let mut p = vec![0x00, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4];
+        p.sort_by_key(|&x| (profile_rank(x), x));
+        let names: Vec<String> = p.into_iter().map(profile_name).collect();
+        assert_eq!(names, ["Quiet", "Cool", "Balanced", "Performance", "Max", "Custom"]);
+    }
 
     #[test]
     fn packs_little_endian() {
@@ -134,7 +158,8 @@ mod tests {
         let inv = discover(&mut s).unwrap();
         assert_eq!(inv.fans, vec![0x32, 0x33]);
         assert_eq!(inv.sensors, vec![0x01, 0x06]);
-        assert_eq!(inv.profiles[0], PROFILE_CUSTOM);
+        assert_eq!(inv.profiles.last(), Some(&PROFILE_CUSTOM));
+        assert_eq!(inv.profiles[0], 0xA3); // Quiet first
         assert!(inv.profiles.contains(&0xA3));
     }
 }
