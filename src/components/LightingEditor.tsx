@@ -6,8 +6,9 @@ import { LaptopRender } from "./LaptopRender";
 import { Slider, Switch, useAct } from "./controls";
 import { api } from "../api";
 
-/** Rear lights: named "Back …" or "Rear …" in the light maps, or by the user on unmapped models */
-const isBackLight = (name: string, keyboard: boolean) => !keyboard && /\b(back|rear)\b/i.test(name);
+/** Back lighting: the rear lights plus the alien head on the lid, by name ("Back …", "Rear …",
+ *  "Alien head", "Logo", "Lid …") in the light maps, or as the user named them on unmapped models */
+const isBackLight = (name: string, keyboard: boolean) => !keyboard && /\b(back|rear|lid|logo)\b|alien\s*head/i.test(name);
 
 const PALETTE = ["#1fd3e6", "#ffffff", "#ff3b30", "#ff9f0a", "#f2e14c", "#30d158", "#2f6bff", "#bf5af2"];
 
@@ -48,7 +49,7 @@ export function LightingEditor({ devices, value, onChange, settings, manage }: {
         </div>
         {devices.some((d) => !d.mapped) && (
           <p className="hint" style={{ margin: 0 }}>
-            This model has no light map yet, so lights are numbered. Use Identify to find each one, then rename it and mark keyboard zones. Name rear lights Back or Rear to use Whole back lighting
+            This model has no light map yet, so lights are numbered. Use Identify to find each one, then rename it and mark keyboard zones. Name rear lights Back or Rear, and the lid logo Alien head, to use Whole back lighting
           </p>
         )}
       </div>
@@ -94,7 +95,7 @@ export function LightingEditor({ devices, value, onChange, settings, manage }: {
                 <button className="btn small" disabled={!keyboardKeys.length} title={keyboardKeys.length ? undefined : "No light is marked as part of the keyboard"} onClick={() => setColors(keyboardKeys, color ?? null)}>
                   <Keyboard size={14} strokeWidth={1.5} /> Whole keyboard
                 </button>
-                <button className="btn small" disabled={!backKeys.length} title={backKeys.length ? undefined : "No light is named Back or Rear"} onClick={() => setColors(backKeys, color ?? null)}>
+                <button className="btn small" disabled={!backKeys.length} title={backKeys.length ? undefined : "No light is named Back, Rear or Alien head"} onClick={() => setColors(backKeys, color ?? null)}>
                   <Lightbulb size={14} strokeWidth={1.5} /> Whole back lighting
                 </button>
                 <button className="btn small" onClick={() => setColors(all.map((x) => x.key), color ?? null)}>Every light</button>
