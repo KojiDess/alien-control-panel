@@ -183,6 +183,8 @@ pub struct Settings {
     pub kill_awcc: bool,
     pub close_to_tray: bool,
     pub start_with_windows: bool,
+    /// Turbo off, Quiet, steady and dimmer lights while Windows battery saver is on.
+    pub follow_battery_saver: bool,
     /// Virtual key that steps the lighting brightness (F18 = Fn+F7 on Alienware laptops).
     pub brightness_key: u16,
     /// Shortcut action id (see `shortcuts::Action`) → key combination
@@ -208,6 +210,7 @@ impl Default for Settings {
             kill_awcc: false,
             close_to_tray: true,
             start_with_windows: false,
+            follow_battery_saver: true,
             brightness_key: FN_F7,
             shortcuts: BTreeMap::new(),
             themes: Vec::new(),
@@ -222,6 +225,11 @@ pub const ALL_GAMES: &str = "*";
 /// Preset that "Performance" means on this machine (new or legacy id).
 pub fn performance_id(profiles: &[u8]) -> Option<u8> {
     [0xA1, 0x98].into_iter().find(|p| profiles.contains(p))
+}
+
+/// Preset that "Quiet" means on this machine, if it has one.
+pub fn quiet_id(profiles: &[u8]) -> Option<u8> {
+    [0xA3, 0x96].into_iter().find(|p| profiles.contains(p))
 }
 
 /// Every game gets Performance and aggressive Turbo unless the user set up All games

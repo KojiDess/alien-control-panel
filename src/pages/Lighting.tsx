@@ -1,3 +1,4 @@
+import { BatteryLow } from "lucide-react";
 import type { LightingSetting, Snapshot } from "../types";
 import { api } from "../api";
 import { LightingEditor } from "../components/LightingEditor";
@@ -17,6 +18,12 @@ export function Lighting({ snap }: { snap: Snapshot }) {
           <p>{gameLight ? `${game!.name} is running with its own colors. These are the Desktop colors, used when it closes` : "Desktop colors, used when no game profile changes them"}</p>
         </div>
       </div>
+      {snap.overrides.saver && (
+        <div className="banner">
+          <BatteryLow size={16} strokeWidth={1.5} />
+          <div><strong>Battery saver is on,</strong> so effects are paused and the lights stay at 50% or less. What you change here is saved for when it turns off</div>
+        </div>
+      )}
       {snap.lighting.length > 0 && (
         <ThemesBar
           settings={snap.settings} value={draft} game={gameLight ? game!.name : undefined} themeOver={snap.theme_over}

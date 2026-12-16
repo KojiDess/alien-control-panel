@@ -10,6 +10,7 @@ Fan control, AlienFX lighting and per-game profiles for Alienware laptops. A sma
 - **Game library.** Finds installed games from Steam, Epic, Xbox, GOG, Ubisoft Connect and Riot, or any `.exe` you add. Give a game its own thermal preset (say Performance while you were on Quiet), fan settings, keyboard colors and Turbo Boost setting, or set them once for all games. They apply when the game starts, and your Desktop profile and preset come back when it closes.
 - **Stop Alienware Command Center** while Alien Panel runs, so its agents can't override your fans. Its services are restored when you quit.
 - **Turbo Boost off switch** for a cooler, quieter CPU.
+- **Battery saver.** While Windows battery saver is on, Turbo is off, the preset is Quiet, effects pause and the lights stay at 50% or less, in games too. Can be turned off in Settings.
 
 ## Supported machines
 

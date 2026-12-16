@@ -109,6 +109,7 @@ export interface Settings {
   kill_awcc: boolean;
   close_to_tray: boolean;
   start_with_windows: boolean;
+  follow_battery_saver: boolean;
   /** Virtual key that steps the lighting brightness; 0x81 (F18) is Fn+F7 on Alienware */
   brightness_key: number;
   /** Action id → key combination */
@@ -183,7 +184,7 @@ export interface Snapshot {
   running_game: string | null;
   active_profile: string;
   /** What the running game's profiles change right now */
-  overrides: { preset: number | null; fans: boolean; lighting: boolean; turbo: boolean };
+  overrides: { preset: number | null; fans: boolean; lighting: boolean; turbo: boolean; /** Windows battery saver is on and in charge */ saver: boolean };
   recording_key: boolean;
   /** Action whose keys are being recorded */
   recording_shortcut: string | null;

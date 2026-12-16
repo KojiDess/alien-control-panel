@@ -26,6 +26,7 @@ export const api = {
   setKillSwitch: (on: boolean) => call("set_kill_switch", { on }),
   setTurboOff: (off: boolean) => call("set_turbo_off", { off }),
   recordKey: (on: boolean) => call("record_key", { on }),
+  followBatterySaver: (on: boolean) => call("follow_battery_saver", { on }),
   setBrightnessKey: (vk: number) => call("set_brightness_key", { vk }),
   /** Settles once the keys are in, refused or recording ends; null cancels */
   recordShortcut: (action: string | null) => call("record_shortcut", { action }),

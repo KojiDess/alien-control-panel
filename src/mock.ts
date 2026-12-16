@@ -79,6 +79,7 @@ const s: Snapshot = {
     themes: [],
     lit_before: {},
     start_with_windows: false,
+    follow_battery_saver: true,
   },
   games: [
     { id: "steam:1091500", name: "Cyberpunk 2077", source: "Steam", dir: "D:\\SteamLibrary\\steamapps\\common\\Cyberpunk 2077", exe: null, has_image: false, art: null },
@@ -90,7 +91,7 @@ const s: Snapshot = {
   ],
   running_game: null,
   active_profile: "desktop",
-  overrides: { preset: null, fans: false, lighting: false, turbo: false },
+  overrides: { preset: null, fans: false, lighting: false, turbo: false, saver: false },
   recording_key: false,
   recording_shortcut: null,
   shortcut_keys: {},
@@ -126,9 +127,18 @@ const keyName = (vk: number) =>
 const sensorFor = (id: number) => (id === 0x33 ? 6 : 1);
 
 /** Desktop, then All games, then the running game's own profile (same as the engine). */
+let saverOn = false;
 function layer() {
+  const a = gameLayer();
+  if (saverOn && s.settings.follow_battery_saver) {
+    if (a.over.preset != null) a.fans = s.settings.desktop.fans;
+    a.over.preset = 0xa3; a.over.turbo = false; a.over.saver = true; a.boost = "off";
+  }
+  return a;
+}
+function gameLayer() {
   const d = s.settings.desktop;
-  const a = { fans: d.fans, boost: (d.turbo_off ? "off" : "normal") as Boost, who: "desktop", over: { preset: null as number | null, fans: false, lighting: false, turbo: false } };
+  const a = { fans: d.fans, boost: (d.turbo_off ? "off" : "normal") as Boost, who: "desktop", over: { preset: null as number | null, fans: false, lighting: false, turbo: false, saver: false } };
   if (!s.running_game) return a;
   for (const key of ["*", s.running_game]) {
     const g = s.settings.games[key];
@@ -160,12 +170,13 @@ function syncPreset() {
     if (presetSaved != null) { s.thermal_profile = presetSaved; log(`Thermal preset back to ${s.thermal_profiles.find((p) => p.id === presetSaved)?.name}`); presetSaved = null; }
     return;
   }
-  const key = `${a.who}/${want}`;
+  const owner = a.over.saver ? "Battery saver" : s.games.find((g) => g.id === a.who)?.name;
+  const key = `${owner}/${want}`;
   if (presetApplied === key || s.gmode_held) return;
   presetSaved ??= s.thermal_profile === 0 ? 0xa0 : s.thermal_profile; // the engine releases Custom first
   presetApplied = key;
   s.thermal_profile = want;
-  log(`${s.games.find((g) => g.id === a.who)?.name}: thermal preset ${s.thermal_profiles.find((p) => p.id === want)?.name}`);
+  log(`${owner}: thermal preset ${s.thermal_profiles.find((p) => p.id === want)?.name}`);
 }
 
 /** Who holds the fans: G-Mode from its shortcut, then manual fans, then the BIOS */
@@ -440,6 +451,9 @@ export const mock = {
       case "apply_theme":
         applyTheme(a.name);
         break;
+      case "follow_battery_saver":
+        s.settings.follow_battery_saver = a.on;
+        break;
       case "set_brightness_key": {
         stopRecording();
         const problem = setBrightnessKey({ vk: a.vk, ctrl: false, alt: false, shift: false, win: false });
@@ -478,6 +492,12 @@ export const mock = {
     if (!recorder) return;
     log(`Recording cancelled, ${unchanged()}`);
     stopRecording();
+    emit();
+  },
+  /** Dev helper: pretend Windows battery saver was switched. */
+  saver(on: boolean) {
+    saverOn = on;
+    syncPreset();
     emit();
   },
   /** Dev helper: pretend a game started. */

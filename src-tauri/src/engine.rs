@@ -36,6 +36,7 @@ pub enum Cmd {
     HideGame(String, bool),
     Rescan,
     SetAppOptions { close_to_tray: bool, start_with_windows: bool },
+    FollowBatterySaver(bool),
     /// From the key listener, once per press.
     KeyPressed(Chord),
     /// Start (true) or cancel (false) recording a new brightness key.
@@ -81,6 +82,8 @@ pub struct Overrides {
     pub fans: bool,
     pub lighting: bool,
     pub turbo: bool,
+    /// Windows battery saver is on and decides preset, Turbo and lighting limits
+    pub saver: bool,
 }
 
 /// Effective settings: Desktop, then the All games profile, then the running game's own.
@@ -125,6 +128,24 @@ pub const RECORD_WINDOW: Duration = Duration::from_secs(15);
 
 pub fn recording_live(started: Option<Instant>, now: Instant) -> bool {
     started.is_some_and(|t| now.saturating_duration_since(t) < RECORD_WINDOW)
+}
+
+/// Brightest the lights get on battery saver.
+const SAVER_BRIGHTNESS: u8 = 50;
+
+/// Battery saver wins over Desktop and games: Turbo off, the Quiet preset, no effects and
+/// dimmer lights. Fans set by hand stay as they are. Nothing is saved, so it all comes back.
+pub fn save_power(mut a: Active, desktop: &crate::settings::Profile, quiet: Option<u8>) -> Active {
+    if a.over.preset.is_some() {
+        a.fans = fan_map(&desktop.fans); // the game's preset had handed them to the BIOS
+    }
+    a.over.preset = quiet;
+    a.over.turbo = false;
+    a.over.saver = true;
+    a.boost = Boost::Off;
+    a.light = at_rest(&a.light);
+    a.light.brightness = a.light.brightness.min(SAVER_BRIGHTNESS);
+    a
 }
 
 pub fn layer(settings: &Settings, running: Option<&str>) -> Active {
@@ -271,6 +292,8 @@ struct Engine {
     theme_over: Option<Theme>,
     /// Last theme picked, where "next theme" goes on from.
     theme_last: Option<String>,
+    /// Battery saver is on and followed.
+    saver: bool,
     /// Clock for lighting effects.
     started: Instant,
 }
@@ -318,6 +341,9 @@ impl Engine {
         });
         let store = Store::new(simulated);
         let mut settings = store.load();
+        if settings.start_with_windows && elevated && !simulated && !cfg!(debug_assertions) {
+            std::thread::spawn(autostart::repair); // asks Task Scheduler: don't hold up the fans
+        }
         let profiles = thermal.as_ref().map(|t| t.ctl.profiles.clone()).unwrap_or_default();
         if crate::settings::migrate(&mut settings, &profiles) {
             store.save(&settings);
@@ -352,6 +378,7 @@ impl Engine {
             recording: None,
             theme_over: None,
             theme_last: None,
+            saver: false,
             started: Instant::now(),
         }
     }
@@ -361,7 +388,25 @@ impl Engine {
         if let (true, Some(t)) = (a.over.lighting, &self.theme_over) {
             a.light = dressed(&a.light, &t.lighting);
         }
+        if self.saver {
+            let quiet = self.thermal.as_ref().and_then(|t| crate::settings::quiet_id(&t.ctl.profiles));
+            a = save_power(a, &self.settings.desktop, quiet);
+        }
         a
+    }
+
+    /// Notice battery saver being switched on or off, if the user wants it followed.
+    fn watch_saver(&mut self, on: bool) {
+        let on = on && self.settings.follow_battery_saver;
+        if on != self.saver {
+            self.saver = on;
+            activity::push(if on { "Battery saver is on: Turbo off, Quiet preset, steady and dimmer lights" } else { "Battery saver is off: back to your settings" });
+        }
+    }
+
+    /// Who asks for the preset: battery saver, the running game or Desktop.
+    fn preset_owner(a: &Active) -> &str {
+        if a.over.saver { "Battery saver" } else { &a.who }
     }
 
     /// Game closed (or its profile no longer sets a preset): put the earlier preset back.
@@ -463,6 +508,7 @@ impl Engine {
             }
             next = Instant::now() + Duration::from_secs(1);
             self.expire_recording();
+            self.watch_saver(!self.simulated && crate::system::saver::is_on());
             if slow.elapsed() >= Duration::from_secs(3) {
                 slow = Instant::now();
                 refresh_processes(&mut self.sys);
@@ -475,7 +521,7 @@ impl Engine {
             if let Some(t) = self.thermal.as_mut() {
                 t.ctl.tick(t.dev.as_mut(), &a.fans);
             }
-            self.apply_preset(a.over.preset, &a.who);
+            self.apply_preset(a.over.preset, Self::preset_owner(&a));
             self.show(&a.light);
             self.turbo.set(a.boost);
             self.publish(&snap, &on_tick);
@@ -635,6 +681,10 @@ impl Engine {
                 self.settings.start_with_windows = start_with_windows;
                 self.save();
             }
+            Cmd::FollowBatterySaver(on) => {
+                self.settings.follow_battery_saver = on;
+                self.save();
+            }
             Cmd::RecordKey(_) | Cmd::RecordShortcut(_) => self.stop_recording(),
             Cmd::SetBrightnessKey(vk) => {
                 self.stop_recording();
@@ -782,6 +832,33 @@ mod layer_tests {
         let mut s = Settings::default();
         s.desktop.fans = manual();
         s
+    }
+
+    #[test]
+    fn battery_saver_calms_a_game_down() {
+        let mut s = settings();
+        s.desktop.lighting.colors.insert("a".into(), "#ff0000".into());
+        s.desktop.lighting.effect.kind = crate::settings::EffectKind::Wave;
+        s.games.insert(ALL_GAMES.into(), GameProfile { enabled: true, thermal: Some(0xA1), turbo: Some(Boost::Aggressive), ..Default::default() });
+        let a = save_power(layer(&s, Some("steam:1")), &s.desktop, Some(0xA3));
+        assert_eq!(a.over.preset, Some(0xA3));
+        assert_eq!(a.boost, Boost::Off);
+        assert!(a.over.saver && !a.over.turbo);
+        assert_eq!(a.light.effect.kind, crate::settings::EffectKind::Static);
+        assert_eq!(a.light.brightness, SAVER_BRIGHTNESS);
+        assert_eq!(a.light.colors["a"], "#ff0000");
+        assert_eq!(a.fans.len(), 1, "fans set by hand stay, a game's preset no longer frees them");
+    }
+
+    #[test]
+    fn battery_saver_keeps_dim_lights_and_a_games_own_fans() {
+        let mut s = settings();
+        s.desktop.lighting.brightness = 20;
+        s.games.insert("steam:2".into(), GameProfile { enabled: true, fans: Some(manual()), ..Default::default() });
+        let a = save_power(layer(&s, Some("steam:2")), &s.desktop, None);
+        assert_eq!(a.light.brightness, 20);
+        assert!(a.over.fans);
+        assert_eq!(a.over.preset, None, "no Quiet preset on this machine: leave the preset alone");
     }
 
     #[test]

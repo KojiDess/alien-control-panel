@@ -36,6 +36,13 @@ export function SettingsPage({ snap }: { snap: Snapshot }) {
         </div>
         <div className="option">
           <div className="text">
+            <div className="title">Follow battery saver</div>
+            <div className="desc">While Windows battery saver is on: Turbo off, the Quiet preset, no lighting effects and at most 50% brightness, in games too. Fans you set by hand stay as they are</div>
+          </div>
+          <Switch label="Follow battery saver" checked={s.follow_battery_saver} onChange={(v) => act(api.followBatterySaver(v))} />
+        </div>
+        <div className="option">
+          <div className="text">
             <div className="title">Brightness key</div>
             <div className="desc">
               {snap.recording_key

@@ -280,6 +280,7 @@ mod tests {
             recording: None,
             theme_over: None,
             theme_last: None,
+            saver: false,
             started: Instant::now(),
         };
         e.settings.desktop.lighting = look("#111111", 60);
@@ -300,7 +301,7 @@ mod tests {
         let a = e.active();
         e.restore_preset(a.over.preset);
         e.tick_fans();
-        e.apply_preset(a.over.preset, &a.who);
+        e.apply_preset(a.over.preset, Engine::preset_owner(&a));
     }
     /// (G-Mode, preset) as the machine reports them.
     fn machine(e: &mut Engine) -> (u32, u8) {
@@ -551,6 +552,27 @@ mod tests {
         assert!(e.thermal.as_ref().unwrap().ctl.in_control());
         e.shutdown();
         assert_eq!(machine(&mut e), (0, 0xA0));
+    }
+
+    #[test]
+    fn battery_saver_comes_and_goes_around_a_game() {
+        let mut e = bench();
+        second(&mut e);
+        let own = machine(&mut e).1;
+        assert_ne!(own, 0xA3);
+        e.saver = true;
+        second(&mut e);
+        assert_eq!(machine(&mut e).1, 0xA3, "Quiet on battery saver");
+        e.running_game = Some(GAME.into());
+        e.settings.games.insert(ALL_GAMES.into(), GameProfile { enabled: true, thermal: Some(0xA1), ..Default::default() });
+        second(&mut e);
+        assert_eq!(machine(&mut e).1, 0xA3, "a game doesn't switch it to Performance");
+        e.saver = false;
+        second(&mut e);
+        assert_eq!(machine(&mut e).1, 0xA1, "saver off: the game gets its preset");
+        e.running_game = None;
+        second(&mut e);
+        assert_eq!(machine(&mut e).1, own, "and the user's own preset is back in the end");
     }
 
     #[test]

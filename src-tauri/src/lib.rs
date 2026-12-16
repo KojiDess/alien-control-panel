@@ -115,6 +115,10 @@ fn rescan_games(e: State<EngineHandle>) -> R {
 fn set_app_options(e: State<EngineHandle>, close_to_tray: bool, start_with_windows: bool) -> R {
     e.send(Cmd::SetAppOptions { close_to_tray, start_with_windows })
 }
+#[tauri::command]
+fn follow_battery_saver(e: State<EngineHandle>, on: bool) -> R {
+    e.send(Cmd::FollowBatterySaver(on))
+}
 /// Called by the update popup right before the installer starts: the installer closes the
 /// app without the normal quit path, so hand fans, AWCC and Turbo back now.
 #[tauri::command]
@@ -231,6 +235,7 @@ pub fn run() {
             add_game,
             record_key,
             set_brightness_key,
+            follow_battery_saver,
             record_shortcut,
             clear_shortcut,
             save_theme,
