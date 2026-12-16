@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { ArrowDown, ArrowUp, Check, Copy, Zap } from "lucide-react";
 import type { DeviceView, LightRole } from "../types";
 import { api } from "../api";
-import { ROLES, everyLight, firstAnswers, flashView, lightListText, setupResult, suggestNames, zoneOrder, type Answers, type Side } from "../lights";
+import { ROLES, everyLight, firstAnswers, flashView, lightListText, setupResult, steadyAnyway, suggestNames, zoneOrder, type Answers, type Side } from "../lights";
 import { LaptopRender } from "./LaptopRender";
 
 const ISSUES = "https://github.com/KojiDess/alien-control-panel/issues";
@@ -27,6 +27,9 @@ export function ShareLights({ model, device }: { model: string; device: DeviceVi
         <button className="btn small" onClick={copy}><Copy size={14} strokeWidth={1.5} /> Copy light list</button>
         <span className="secondary" role="status" style={{ fontSize: 13 }}>{note}</span>
       </div>
+      <p className="hint" style={{ margin: 0 }}>
+        The list includes the names you typed, so check it before you post it
+      </p>
       <p className="hint" style={{ margin: 0 }}>
         You can post it as an issue at <span className="selectable">{ISSUES}</span> so this model can be built in. The app itself never sends it
       </p>
@@ -134,7 +137,7 @@ export function LightSetup({ device, model, simulated, onClose }: { device: Devi
   const names = { ...suggestNames(lights, answers, order), ...typed };
   const roles = lights.map((l) => answers[l.id].role);
   const identified = roles.some((r) => r && r !== "none");
-  const noPower = device.api !== "V5" && !roles.includes("power");
+  const noPower = device.api !== "V5" && !roles.includes("power") && !lights.some((l) => l.map_power);
   const save = async () => {
     setBusy(true);
     setError(null);
@@ -216,6 +219,7 @@ export function LightSetup({ device, model, simulated, onClose }: { device: Devi
         <ul className="setup-list">
           {lights.map((l, i) => {
             const role = answers[l.id].role;
+            const steady = steadyAnyway(l, role, names[l.id]);
             return (
               <li key={l.id}>
                 <span className="mono muted">#{l.id}</span>
@@ -224,6 +228,11 @@ export function LightSetup({ device, model, simulated, onClose }: { device: Devi
                     <input className="input" aria-label={`Name of light ${l.id + 1}`} maxLength={40} value={names[l.id]} onChange={(e) => setTyped({ ...typed, [l.id]: e.target.value })} />
                   )}
                   <div className="secondary" style={{ fontSize: 13 }}>{roleLabel(role)}</div>
+                  {steady && (
+                    <div className="hint">
+                      {steady === "map" ? "Stays steady during effects, because this model's power button is known to glitch" : "Stays steady during effects, because its name says power"}
+                    </div>
+                  )}
                 </div>
                 <button className="btn small" onClick={() => toLight(i, true)} aria-label={`Change light ${l.id + 1}`}>Change</button>
               </li>

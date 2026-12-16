@@ -44,10 +44,12 @@ pub fn is_steady(l: &LightInfo, mapped: bool, api: Api, needs_setup: bool) -> bo
 }
 
 /// Apply what the user said about a light on top of the map and the generic numbering.
-/// A role wins over everything; without one the name and the keyboard flag decide.
+/// A role wins over the map and the keyboard flag, but it never frees a power button: what the
+/// map or a name calls power stays steady, since animating the real one glitches.
 pub fn resolve(l: &mut LightInfo, meta: Option<&LightMeta>) {
     let is_power = |n: &str| n.to_lowercase().contains("power");
-    l.power = is_power(&l.name); // by the model's map, so renaming it changes nothing
+    l.map_power = is_power(&l.name); // by the model's map, so renaming it changes nothing
+    l.power = l.map_power;
     let Some(m) = meta else { return };
     if let Some(n) = m.name.as_ref().filter(|n| !n.trim().is_empty()) {
         l.name = n.clone();
@@ -59,7 +61,7 @@ pub fn resolve(l: &mut LightInfo, meta: Option<&LightMeta>) {
     if let Some(r) = m.role {
         l.role = Some(r);
         l.keyboard = r == LightRole::Keyboard;
-        l.power = r == LightRole::Power;
+        l.power |= r == LightRole::Power;
     }
     l.position = m.position.filter(|_| l.keyboard);
 }
@@ -159,10 +161,23 @@ mod tests {
     }
 
     #[test]
-    fn a_role_wins_over_map_name_and_keyboard_flag() {
+    fn power_matches_the_cases_shared_with_the_preview() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../../../tests/light-power.json")).unwrap();
+        for c in cases.as_array().unwrap() {
+            let role = serde_json::from_value(c["role"].clone()).unwrap();
+            let l = resolved(light(c["base"].as_str().unwrap(), false), meta(c["typed"].as_str(), None, role));
+            assert_eq!(l.power, c["power"], "{}", c["name"]);
+            assert_eq!(is_steady(&l, c["mapped"] == true, Api::V4, false), c["steady"] == true, "{}", c["name"]);
+        }
+    }
+
+    #[test]
+    fn a_role_wins_over_map_and_keyboard_flag_but_never_frees_a_power_button() {
         let l = resolved(light("Power button", false), meta(None, None, Some(LightRole::Head)));
-        assert!(!l.power, "the map was wrong about this one");
+        assert!(l.power && l.role == Some(LightRole::Head));
         let l = resolved(light("Light 1", false), meta(Some("Power strip"), Some(true), Some(LightRole::Other)));
+        assert!(l.power && !l.keyboard);
+        let l = resolved(light("Back left", true), meta(None, Some(true), Some(LightRole::Other)));
         assert!(!l.power && !l.keyboard);
         let l = resolved(light("Light 1", false), meta(Some("Corner"), None, Some(LightRole::Power)));
         assert!(l.power && !l.keyboard);

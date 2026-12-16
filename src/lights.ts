@@ -25,6 +25,13 @@ export function roleOf(l: LightInfo): LightRole | null {
   return isBackLight(l) ? "back" : null;
 }
 
+export const isPowerName = (name: string) => name.toLowerCase().includes("power");
+
+/** Why effects leave a light alone although the answer isn't "Power button": the model's map or
+ *  the name calls it the power button, and animating the real one glitches */
+export const steadyAnyway = (l: LightInfo, role: LightRole | null, name: string): "map" | "name" | null =>
+  role === "power" || role === "none" ? null : l.map_power ? "map" : isPowerName(name) ? "name" : null;
+
 /** Every light of a device by id, the ones hidden as unused included */
 export const everyLight = (d: DeviceView): LightInfo[] => [...d.lights, ...d.hidden].sort((a, b) => a.id - b.id);
 

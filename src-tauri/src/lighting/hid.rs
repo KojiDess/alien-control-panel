@@ -170,6 +170,12 @@ impl HidDevice {
         Ok(Self { h })
     }
 
+    /// A device on which every call fails.
+    #[cfg(test)]
+    pub fn broken() -> Self {
+        Self { h: std::ptr::null_mut() }
+    }
+
     pub fn set_output_report(&self, buf: &[u8]) -> Result<()> {
         if unsafe { HidD_SetOutputReport(self.h, buf.as_ptr(), buf.len() as u32) } == 0 {
             bail!("output report rejected");

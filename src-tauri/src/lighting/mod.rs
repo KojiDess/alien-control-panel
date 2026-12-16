@@ -23,6 +23,8 @@ pub struct LightInfo {
     pub keyboard: bool,
     /// The power button: always a steady color, effects leave it alone.
     pub power: bool,
+    /// The model's own light map calls it the power button.
+    pub map_power: bool,
     /// What the user said it is in the light setup; None = going by map, name and flag.
     pub role: Option<LightRole>,
     /// Keyboard zones: place from the left, when the light setup recorded it.
@@ -250,9 +252,6 @@ impl Lighting {
             }
             let ids: Vec<u8> = all_lights(d, s).iter().map(|l| l.id).collect(); // hidden ones go dark
             let result = send(d, &colors, &ids, setting.brightness);
-            if result.is_err() {
-                d.last_brightness = None; // resend it once the device answers again
-            }
             let err = result.err().map(|e| e.to_string());
             if d.errors.report(err.as_deref()) {
                 activity::push(format!("Lighting {}: {}", d.key, err.unwrap_or_default()));
@@ -359,6 +358,14 @@ fn all_lights(d: &Device, s: &Settings) -> Vec<LightInfo> {
 }
 
 fn send(d: &mut Device, colors: &[(u8, Rgb)], all_ids: &[u8], brightness: u8) -> Result<()> {
+    let result = try_send(d, colors, all_ids, brightness);
+    if result.is_err() {
+        d.last_brightness = None; // resend it once the device answers again
+    }
+    result
+}
+
+fn try_send(d: &mut Device, colors: &[(u8, Rgb)], all_ids: &[u8], brightness: u8) -> Result<()> {
     let Some(h) = d.hid.as_ref() else { return Ok(()) };
     match d.api {
         Api::V4 => {
@@ -594,6 +601,16 @@ mod tests {
         assert!(!l.end_flash(t0 + 2 * FLASH), "reported once");
         l.apply(&colors, &s, false);
         assert_eq!(l.last, Some(colors), "the same colors are sent again");
+    }
+
+    #[test]
+    fn a_failed_flash_sends_the_brightness_again() {
+        let mut l = simulator(false);
+        l.devices[0].hid = Some(hid::HidDevice::broken());
+        l.devices[0].last_brightness = Some(80);
+        assert!(l.identify("187c:0550", 3, &Settings::default(), Instant::now()).is_err());
+        assert_eq!(l.devices[0].last_brightness, None);
+        assert!(l.flash_until().is_none());
     }
 
     #[test]

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { DeviceView, LightInfo, LightingSetting, Settings } from "../src/types.ts";
 import { frameColors, lightOrder } from "../src/effects.ts";
-import { firstAnswers, flashView, isBackLight, lightListText, roleOf, setupResult, suggestNames, zoneOrder, type Answers } from "../src/lights.ts";
+import { firstAnswers, flashView, isBackLight, lightListText, roleOf, setupResult, steadyAnyway, suggestNames, zoneOrder, type Answers } from "../src/lights.ts";
 import { editMeta, mappedDevice, resolveDevice, saveSetup, unmappedDevice } from "../src/mock-lights.ts";
 
 const settings = () => ({ light_meta: {}, extra_lights: {}, light_setup_done: [] }) as unknown as Settings;
@@ -12,6 +12,31 @@ const answers = (roles: Answers[number]["role"][]): Answers => Object.fromEntrie
 
 for (const c of JSON.parse(readFileSync(new URL("./light-order.json", import.meta.url), "utf8")))
   test(`order, shared with the engine: ${c.name}`, () => assert.deepEqual(lightOrder(c.devices), c.order));
+
+for (const c of JSON.parse(readFileSync(new URL("./light-power.json", import.meta.url), "utf8")))
+  test(`power, shared with the engine: ${c.name}`, () => {
+    const s = settings();
+    s.light_setup_done.push("d");
+    s.light_meta["d/0"] = { name: c.typed ?? null, keyboard: null, role: c.role ?? null };
+    const d = resolveDevice({ ...mappedDevice(), key: "d", mapped: c.mapped, lights: [light(0, c.base)] }, s, null);
+    assert.equal(d.lights[0].power, c.power);
+    assert.equal(d.lights[0].steady, c.steady);
+    assert.equal(lightOrder([d]).length, c.steady ? 0 : 1);
+  });
+
+test("the review says why a light stays steady whatever the answer", () => {
+  const view = (typed: string | null) => {
+    const s = settings();
+    s.light_meta["187c:0550/2"] = { name: typed, keyboard: null };
+    return resolveDevice(mappedDevice(), s, null).lights[2];
+  };
+  assert.equal(steadyAnyway(view(null), "other", "Light 3"), "map");
+  assert.equal(steadyAnyway(view("Corner"), "keyboard", "Corner"), "map");
+  assert.equal(steadyAnyway(view(null), "power", "Power button"), null);
+  assert.equal(steadyAnyway(view(null), "none", "Light 3"), null, "hidden, so there is nothing to say");
+  assert.equal(steadyAnyway(light(1, "Light 2"), "back", "Power strip"), "name");
+  assert.equal(steadyAnyway(light(1, "Light 2"), "back", "Back left"), null);
+});
 
 test("back lighting goes by role, else by name", () => {
   assert.ok(isBackLight(light(0, "Light 1", { role: "back" })));

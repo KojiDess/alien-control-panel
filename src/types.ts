@@ -135,6 +135,8 @@ export interface LightInfo {
   keyboard: boolean;
   /** The power button: always a steady color, effects leave it alone */
   power?: boolean;
+  /** The model's own light map calls it the power button */
+  map_power?: boolean;
   /** From the light setup; null = going by map, name and keyboard flag */
   role?: LightRole | null;
   /** Keyboard zones: place from the left, when the light setup recorded it */

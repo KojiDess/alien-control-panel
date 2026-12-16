@@ -1,0 +1,10 @@
+[
+  { "name": "the map's power button", "mapped": true, "base": "Power button", "power": true, "steady": true },
+  { "name": "the map's power button with another role", "mapped": true, "base": "Power button", "role": "other", "power": true, "steady": true },
+  { "name": "the map's power button renamed, as a keyboard zone", "mapped": true, "base": "Power button", "typed": "Corner", "role": "keyboard", "power": true, "steady": true },
+  { "name": "named power by the user, with another role", "mapped": false, "base": "Light 1", "typed": "POWER strip", "role": "back", "power": true, "steady": true },
+  { "name": "power by role alone", "mapped": false, "base": "Light 1", "typed": "Corner", "role": "power", "power": true, "steady": true },
+  { "name": "another light of a mapped model", "mapped": true, "base": "Alien head", "role": "head", "power": false, "steady": false },
+  { "name": "an identified light", "mapped": false, "base": "Light 1", "role": "other", "power": false, "steady": false },
+  { "name": "a skipped light", "mapped": false, "base": "Light 1", "power": false, "steady": true }
+]

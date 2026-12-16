@@ -1,6 +1,7 @@
 // The lights of the browser simulator: what src-tauri/src/lighting does, for src/mock.ts.
 // Open the page with ?unmapped for a model without a light map.
 import type { DeviceView, LightInfo, LightMeta, Settings, SetupLight } from "./types";
+import { isPowerName } from "./lights.ts";
 import { lightKey } from "./types.ts";
 
 const light = (id: number, name: string, more: Partial<LightInfo> = {}): LightInfo => ({ id, name, keyboard: false, ...more });
@@ -39,16 +40,13 @@ export function resolveDevice(base: DeviceView, s: Settings, flashing: number | 
   const extra = (s.extra_lights[base.key] ?? []).filter((id) => !base.lights.some((l) => l.id === id)).map((id) => light(id, `Light ${id + 1}`));
   const mayHidePower = !base.mapped && base.api !== "V5";
   const needs_setup = mayHidePower && !s.light_setup_done.includes(base.key);
-  const isPower = (n: string) => n.toLowerCase().includes("power");
   const all = [...base.lights, ...extra]
     .map((b) => {
       const m: LightMeta | undefined = s.light_meta[lightKey(base.key, b.id)];
       const l: LightInfo = { ...b, name: m?.name?.trim() ? m.name : b.name, keyboard: m?.keyboard ?? b.keyboard, role: m?.role ?? null };
-      l.power = isPower(b.name) || isPower(l.name);
-      if (l.role) {
-        l.keyboard = l.role === "keyboard";
-        l.power = l.role === "power";
-      }
+      l.map_power = isPowerName(b.name);
+      l.power = l.map_power || isPowerName(l.name) || l.role === "power";
+      if (l.role) l.keyboard = l.role === "keyboard";
       l.position = l.keyboard ? (m?.position ?? null) : null;
       l.steady = l.power || needs_setup || (mayHidePower && !l.role && !l.keyboard);
       return l;
