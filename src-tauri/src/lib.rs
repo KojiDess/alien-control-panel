@@ -3,6 +3,7 @@ mod engine;
 mod games;
 mod lighting;
 mod settings;
+mod shortcuts;
 mod system;
 mod thermal;
 
@@ -61,9 +62,34 @@ fn identify_light(e: State<EngineHandle>, device: String, id: u8) -> R {
 fn set_game_profile(e: State<EngineHandle>, id: String, profile: GameProfile) -> R {
     e.send(Cmd::SetGameProfile(id, profile))
 }
+/// Recording answers when a key arrives, so it must not wait on the UI thread.
+async fn wait_for_key(e: State<'_, EngineHandle>, cmd: Cmd) -> R {
+    let e = e.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || e.send(cmd)).await.map_err(|e| e.to_string())?
+}
 #[tauri::command]
-fn record_key(e: State<EngineHandle>, on: bool) -> R {
-    e.send(Cmd::RecordKey(on))
+async fn record_key(e: State<'_, EngineHandle>, on: bool) -> R {
+    wait_for_key(e, Cmd::RecordKey(on)).await
+}
+#[tauri::command]
+async fn record_shortcut(e: State<'_, EngineHandle>, action: Option<String>) -> R {
+    wait_for_key(e, Cmd::RecordShortcut(action)).await
+}
+#[tauri::command]
+fn clear_shortcut(e: State<EngineHandle>, action: String) -> R {
+    e.send(Cmd::ClearShortcut(action))
+}
+#[tauri::command]
+fn save_theme(e: State<EngineHandle>, name: String) -> R {
+    e.send(Cmd::SaveTheme(name))
+}
+#[tauri::command]
+fn delete_theme(e: State<EngineHandle>, name: String) -> R {
+    e.send(Cmd::DeleteTheme(name))
+}
+#[tauri::command]
+fn apply_theme(e: State<EngineHandle>, name: String) -> R {
+    e.send(Cmd::ApplyTheme(name))
 }
 #[tauri::command]
 fn set_brightness_key(e: State<EngineHandle>, vk: u16) -> R {
@@ -133,7 +159,7 @@ pub fn run() {
             let quitter = app.handle().clone();
             system::quit_signal::listen(move || quit(&quitter));
             let keys = engine.clone();
-            system::hotkey::spawn(move |vk| keys.post(Cmd::KeyPressed(vk)));
+            system::hotkey::spawn(move |c| keys.post(Cmd::KeyPressed(c)));
             app.manage(engine);
 
             let show = MenuItem::with_id(app, "show", "Open Alien Panel", true, None::<&str>)?;
@@ -194,6 +220,11 @@ pub fn run() {
             add_game,
             record_key,
             set_brightness_key,
+            record_shortcut,
+            clear_shortcut,
+            save_theme,
+            delete_theme,
+            apply_theme,
             hide_game,
             rescan_games,
             set_app_options,
