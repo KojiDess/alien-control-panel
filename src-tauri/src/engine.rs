@@ -11,6 +11,7 @@ use crate::settings::{fan_map, FanSetting, GameProfile, LightMeta, LightingSetti
 use crate::shortcuts::{dressed, Chord, Theme};
 use crate::system::{autostart, killswitch::KillSwitch, turbo::Turbo};
 use crate::thermal::controller::{Controller, FanState, SensorState};
+use crate::thermal::journal::{FileJournal, Journal, NoJournal};
 use crate::thermal::{self, discover, profile_name, sim::SimBackend, ThermalBackend};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -309,7 +310,8 @@ impl Engine {
                 inv.sensors.len(),
                 inv.profiles.len()
             ));
-            let ctl = Controller::new(dev.as_mut(), &inv);
+            let journal: Box<dyn Journal> = if simulated { Box::new(NoJournal) } else { Box::new(FileJournal) };
+            let ctl = Controller::with_journal(dev.as_mut(), &inv, journal);
             Thermal { dev, ctl }
         });
         let store = Store::new(simulated);

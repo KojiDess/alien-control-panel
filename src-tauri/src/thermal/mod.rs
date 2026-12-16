@@ -5,6 +5,7 @@
 //! and returns one u32 (`0xFFFFFFFF` / `0xFFFFFFFE` mean "not supported").
 
 pub mod controller;
+pub mod journal;
 pub mod sim;
 pub mod wmi;
 
