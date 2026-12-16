@@ -93,6 +93,12 @@ export function Thermals({ snap }: { snap: Snapshot }) {
         </button>
       </div>
 
+      {snap.gmode_held && (
+        <div className="banner">
+          <Zap size={16} strokeWidth={1.5} />
+          <div><strong>G-Mode is on</strong> and runs the fans at full speed. Press its shortcut again to go back to your fan settings{snap.shortcut_keys.gmode ? ` (${snap.shortcut_keys.gmode.join("+")})` : ""}</div>
+        </div>
+      )}
       {gameFans && (
         <div className="banner">
           <AlertTriangle size={16} strokeWidth={1.5} />
@@ -127,13 +133,13 @@ export function Thermals({ snap }: { snap: Snapshot }) {
           <select
             className="select" style={{ marginTop: 8, width: "100%" }} aria-label="Thermal profile"
             value={String(snap.in_control ? 0 : snap.thermal_profile ?? "")}
-            disabled={snap.in_control}
+            disabled={snap.in_control || snap.gmode_held}
             onChange={(e) => act(api.setThermalProfile(Number(e.target.value)))}
           >
             {snap.thermal_profile != null && !snap.thermal_profiles.some((p) => p.id === snap.thermal_profile) && <option value={snap.thermal_profile}>{profileName}</option>}
             {snap.thermal_profiles.map((p) => <option key={p.id} value={p.id}>{p.id === 0 && snap.in_control ? "Custom (Alien Panel)" : p.name}</option>)}
           </select>
-          <div className="sub">{snap.in_control ? "Set fans to BIOS to choose one" : "Used while every fan is on BIOS"}</div>
+          <div className="sub">{snap.gmode_held ? "Turn G-Mode off to choose one" : snap.in_control ? "Set fans to BIOS to choose one" : "Used while every fan is on BIOS"}</div>
         </div>
         <div className="card stat">
           <div className="label">Profile in use</div>

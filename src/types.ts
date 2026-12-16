@@ -65,6 +65,21 @@ export interface LightMeta {
   keyboard: boolean | null;
 }
 
+/** A key with the modifiers held, as the engine records it */
+export interface Chord {
+  vk: number;
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+  win: boolean;
+}
+
+/** Saved colors and effect; its brightness is never applied */
+export interface Theme {
+  name: string;
+  lighting: LightingSetting;
+}
+
 export interface Settings {
   desktop: Profile;
   games: Record<string, GameProfile>;
@@ -77,6 +92,11 @@ export interface Settings {
   start_with_windows: boolean;
   /** Virtual key that steps the lighting brightness; 0x81 (F18) is Fn+F7 on Alienware */
   brightness_key: number;
+  /** Action id → key combination */
+  shortcuts: Record<string, Chord>;
+  themes: Theme[];
+  /** Brightness from before the lights were turned off, per profile */
+  lit_before: Record<string, number>;
 }
 
 export interface Game {
@@ -116,6 +136,8 @@ export interface Snapshot {
   thermal_profiles: { id: number; name: string }[];
   thermal_profile: number | null;
   gmode: number | null;
+  /** G-Mode is on from its shortcut and holds the fans */
+  gmode_held: boolean;
   failsafe: boolean;
   in_control: boolean;
   kill: { active: boolean; kills: number; agents: string[]; services: string[] };
@@ -128,6 +150,12 @@ export interface Snapshot {
   /** What the running game's profiles change right now */
   overrides: { preset: number | null; fans: boolean; lighting: boolean; turbo: boolean };
   recording_key: boolean;
+  /** Action whose keys are being recorded */
+  recording_shortcut: string | null;
+  /** Action id → its keys, one name per keycap */
+  shortcut_keys: Record<string, string[]>;
+  /** Theme shown over the running game's own lighting */
+  theme_over: string | null;
   brightness_key_name: string;
   activity: [number, string][];
 }

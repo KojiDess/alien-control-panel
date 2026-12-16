@@ -1,6 +1,7 @@
 // Browser-only stand-in for the Rust engine, so the UI can be developed and previewed
 // without Tauri or Alienware hardware. Never used inside the app.
-import type { FanSetting, FanState, Snapshot, Boost } from "./types";
+import type { Chord, FanSetting, FanState, LightingSetting, Snapshot, Boost } from "./types";
+import { actionFor, actionLabel, brightnessClash, chordProblem, isBrightness, isModifier, nextTheme, sameLook, selectablePresets, themeAction } from "./shortcuts";
 
 const now = () => Date.now();
 
@@ -38,6 +39,7 @@ const s: Snapshot = {
   ],
   thermal_profile: 0xa0,
   gmode: 0,
+  gmode_held: false,
   failsafe: false,
   in_control: false,
   kill: { active: false, kills: 0, agents: ["AWCC.SCSubAgent.exe", "AWPerformance.UCSubAgent.exe"], services: ["DellTechHub"] },
@@ -81,6 +83,9 @@ const s: Snapshot = {
     kill_awcc: false,
     close_to_tray: true,
     brightness_key: 0x81,
+    shortcuts: {},
+    themes: [],
+    lit_before: {},
     start_with_windows: false,
   },
   games: [
@@ -95,6 +100,9 @@ const s: Snapshot = {
   active_profile: "desktop",
   overrides: { preset: null, fans: false, lighting: false, turbo: false },
   recording_key: false,
+  recording_shortcut: null,
+  shortcut_keys: {},
+  theme_over: null,
   brightness_key_name: "F18",
   activity: [],
 };
@@ -111,8 +119,12 @@ const emit = () => {
   listeners.forEach((f) => f(copy));
 };
 
+const KEY_NAMES: Record<number, string> = {
+  0x08: "Backspace", 0x09: "Tab", 0x0d: "Enter", 0x13: "Pause", 0x20: "Space", 0x21: "Page Up", 0x22: "Page Down", 0x23: "End", 0x24: "Home",
+  0x25: "Left", 0x26: "Up", 0x27: "Right", 0x28: "Down", 0x2c: "Print Screen", 0x2d: "Insert", 0x2e: "Delete", 0xad: "Mute", 0xae: "Volume down", 0xaf: "Volume up",
+};
 const keyName = (vk: number) =>
-  vk >= 0x70 && vk <= 0x87 ? `F${vk - 0x6f}` : (vk >= 0x30 && vk <= 0x39) || (vk >= 0x41 && vk <= 0x5a) ? String.fromCharCode(vk) : vk === 0x1b ? "Esc" : `Key 0x${vk.toString(16).toUpperCase().padStart(2, "0")}`;
+  KEY_NAMES[vk] ? KEY_NAMES[vk] : vk >= 0x70 && vk <= 0x87 ? `F${vk - 0x6f}` : (vk >= 0x30 && vk <= 0x39) || (vk >= 0x41 && vk <= 0x5a) ? String.fromCharCode(vk) : vk === 0x1b ? "Esc" : `Key 0x${vk.toString(16).toUpperCase().padStart(2, "0")}`;
 
 const sensorFor = (id: number) => (id === 0x33 ? 6 : 1);
 
@@ -152,11 +164,123 @@ function syncPreset() {
     return;
   }
   const key = `${a.who}/${want}`;
-  if (presetApplied === key) return;
+  if (presetApplied === key || s.gmode_held) return;
   presetSaved ??= s.thermal_profile === 0 ? 0xa0 : s.thermal_profile; // the engine releases Custom first
   presetApplied = key;
   s.thermal_profile = want;
   log(`${s.games.find((g) => g.id === a.who)?.name}: thermal preset ${s.thermal_profiles.find((p) => p.id === want)?.name}`);
+}
+
+/** Who holds the fans: G-Mode from its shortcut, then manual fans, then the BIOS */
+function syncFans() {
+  const manual = !s.gmode_held && s.fans.some((f) => (settingFor(f.id)?.mode ?? "bios") !== "bios");
+  s.in_control = manual;
+  if (manual) s.thermal_profile = 0;
+  else if (s.thermal_profile === 0) s.thermal_profile = 0xa0;
+}
+
+const label = (id: string) => actionLabel(id, s.thermal_profiles);
+const chordKeys = (c: Chord) => [c.ctrl && "Ctrl", c.alt && "Alt", c.shift && "Shift", c.win && "Win", keyName(c.vk)].filter((k): k is string => !!k);
+
+// Recording: the command settles when the key is in, as in the engine
+let recorder: { done: () => void; fail: (e: string) => void; timer: number } | null = null;
+function stopRecording() {
+  if (recorder) window.clearTimeout(recorder.timer);
+  recorder?.done();
+  recorder = null;
+  s.recording_key = false;
+  s.recording_shortcut = null;
+}
+const unchanged = () => (s.recording_shortcut ? `shortcut for ${label(s.recording_shortcut)} unchanged` : "brightness key unchanged");
+function startRecording(action: string | null): Promise<void> {
+  stopRecording();
+  return new Promise((done, fail) => {
+    s.recording_key = action == null;
+    s.recording_shortcut = action;
+    recorder = { done, fail, timer: window.setTimeout(() => { log(`No key pressed, ${unchanged()}`); stopRecording(); emit(); }, 15000) };
+  });
+}
+/** Returns why it was refused, if it was */
+function setBrightnessKey(vk: number): string | null {
+  const clash = brightnessClash(s.settings, vk);
+  if (clash) return `${chordKeys(s.settings.shortcuts[clash]).join("+")} is already used by ${label(clash)}`;
+  s.settings.brightness_key = vk;
+  s.brightness_key_name = keyName(vk);
+  log(`Brightness key set to ${keyName(vk)}`);
+  return null;
+}
+function recordKeys(c: Chord) {
+  const action = s.recording_shortcut;
+  const name = chordKeys(c).join("+");
+  const problem = action == null ? setBrightnessKey(c.vk) : chordProblem(s.settings, action, c, name, label);
+  if (action != null && !problem) {
+    s.settings.shortcuts[action] = c;
+    s.shortcut_keys[action] = chordKeys(c);
+    log(`Shortcut for ${label(action)} set to ${name}`);
+  }
+  if (problem) recorder?.fail(problem);
+  stopRecording();
+}
+
+let themeOver: LightingSetting | null = null;
+let themeLast: string | null = null;
+/** Lighting in use: the running game's own, else All games', else Desktop */
+function shownLighting(): { key: string; l: LightingSetting } {
+  const key = s.running_game ? [s.running_game, "*"].find((k) => s.settings.games[k]?.enabled && s.settings.games[k].lighting) : undefined;
+  return key ? { key, l: s.settings.games[key].lighting! } : { key: "desktop", l: s.settings.desktop.lighting };
+}
+function setBrightness(f: (now: number, before: number | undefined) => number) {
+  const { key, l } = shownLighting();
+  const next = f(l.brightness, s.settings.lit_before[key]);
+  if (next === l.brightness) return;
+  if (next === 0) s.settings.lit_before[key] = l.brightness;
+  l.brightness = next;
+  log(`Lighting brightness ${next}%`);
+}
+function endThemeOver() {
+  themeOver = null;
+  s.theme_over = null;
+}
+function applyTheme(name: string) {
+  const t = s.settings.themes.find((x) => x.name === name);
+  if (!t) throw "That theme no longer exists";
+  const look = structuredClone(t.lighting);
+  if (shownLighting().key !== "desktop") {
+    themeOver = look;
+    s.theme_over = name;
+  } else {
+    s.settings.desktop.lighting = { ...look, brightness: s.settings.desktop.lighting.brightness };
+  }
+  themeLast = name;
+  log(`Lighting theme ${name}`);
+}
+
+function toggleGmode() {
+  if (s.gmode == null) return log("This machine has no G-Mode, so its shortcut does nothing");
+  s.gmode_held = !s.gmode_held;
+  s.gmode = s.gmode_held ? 1 : 0;
+  log(s.gmode_held ? "G-Mode on, until its shortcut is pressed again" : "G-Mode off");
+  syncPreset();
+  syncFans();
+}
+
+function runAction(id: string) {
+  if (id === "gmode") toggleGmode();
+  else if (id === "preset_next") {
+    const list = selectablePresets(s.thermal_profiles);
+    const next = list[(list.findIndex((p) => p.id === s.thermal_profile) + 1) % list.length];
+    mock.invoke("set_thermal_profile", { id: next.id });
+  } else if (id.startsWith("preset:")) mock.invoke("set_thermal_profile", { id: Number(id.slice(7)) });
+  else if (id === "fans_bios") mock.invoke("restore_bios");
+  else if (id === "turbo_toggle") mock.invoke("set_turbo_off", { off: !s.settings.desktop.turbo_off });
+  else if (id === "lights_toggle") setBrightness((b, before) => (b > 0 ? 0 : before || 100));
+  else if (id === "brightness_up") setBrightness((b) => Math.min(100, b + 25));
+  else if (id === "brightness_down") setBrightness((b) => Math.max(0, b - 25));
+  else if (id === "theme_next") {
+    const next = nextTheme(s.settings.themes, themeOver ?? shownLighting().l, themeLast);
+    if (!next) throw "No lighting themes saved yet";
+    applyTheme(next.name);
+  } else if (id.startsWith("theme:")) applyTheme(id.slice(6));
 }
 
 let t = 0;
@@ -165,14 +289,11 @@ setInterval(() => {
   s.sensors[0].celsius = Math.round(68 + 6 * Math.sin(t / 9) + Math.random() * 2);
   s.sensors[1].celsius = Math.round(56 + 4 * Math.sin(t / 13) + Math.random() * 2);
   syncPreset();
-  const manual = s.fans.some((f) => (settingFor(f.id)?.mode ?? "bios") !== "bios");
-  s.in_control = manual;
-  if (manual) s.thermal_profile = 0;
-  else if (s.thermal_profile === 0) s.thermal_profile = 0xa0;
+  syncFans();
   for (const f of s.fans) {
-    const set = settingFor(f.id);
+    const set = s.gmode_held ? undefined : settingFor(f.id);
     const temp = s.sensors.find((x) => x.id === (set?.sensor ?? sensorFor(f.id)))!.celsius;
-    const bios = temp > 60 ? f.max * 0.47 : 1500;
+    const bios = s.gmode === 1 ? f.max : temp > 60 ? f.max * 0.47 : 1500;
     let goal: number | null = null;
     if (set && set.mode !== "bios") {
       const pct = set.mode === "fixed" ? set.target : curveAt(set.curve, temp);
@@ -201,6 +322,7 @@ export const mock = {
         s.settings.desktop.fans[String(a.id)] = a.setting;
         break;
       case "set_thermal_profile":
+        if (s.gmode_held) throw "Turn G-Mode off with its shortcut first";
         if (s.in_control) throw "Set every fan back to BIOS before choosing a thermal profile";
         s.thermal_profile = a.id;
         log(`Thermal profile: ${s.thermal_profiles.find((p) => p.id === a.id)?.name}`);
@@ -242,9 +364,12 @@ export const mock = {
       case "identify_light":
         log(`Flashing light ${a.id + 1}`);
         break;
-      case "set_game_profile":
+      case "set_game_profile": {
+        const [was, is] = [s.settings.games[a.id]?.lighting, a.profile.lighting];
+        if (was && is ? !sameLook(was, is) || was.brightness !== is.brightness : was || is) endThemeOver();
         s.settings.games[a.id] = a.profile;
         break;
+      }
       case "add_game": {
         const name = String(a.exe).split("\\").pop()!.replace(/\.exe$/i, "");
         s.games = [...s.games, { id: `manual:${a.exe}`, name, source: "Added by you", dir: String(a.exe).replace(/\\[^\\]+$/, ""), exe: a.exe, has_image: false, art: null }];
@@ -257,13 +382,60 @@ export const mock = {
         log(`Game library: ${s.games.length} games found`);
         break;
       case "record_key":
-        s.recording_key = a.on;
+        if (a.on) {
+          const p = startRecording(null);
+          setTimeout(emit, 0);
+          return p;
+        }
+        stopRecording();
         break;
-      case "set_brightness_key":
-        s.settings.brightness_key = a.vk;
-        s.brightness_key_name = keyName(a.vk);
-        s.recording_key = false;
+      case "record_shortcut":
+        if (a.action != null) {
+          const p = startRecording(a.action);
+          setTimeout(emit, 0);
+          return p;
+        }
+        stopRecording();
         break;
+      case "clear_shortcut":
+        if (s.settings.shortcuts[a.action]) {
+          delete s.settings.shortcuts[a.action];
+          delete s.shortcut_keys[a.action];
+          log(`Shortcut for ${label(a.action)} removed`);
+          if (a.action === "gmode" && s.gmode_held) toggleGmode();
+        }
+        break;
+      case "save_theme": {
+        const name = String(a.name).trim();
+        if (!name) throw "Give the theme a name";
+        if ([...name].length > 40) throw "Theme names can have up to 40 characters";
+        const lighting = structuredClone(s.settings.desktop.lighting);
+        const old = s.settings.themes.find((x) => x.name.toLowerCase() === name.toLowerCase());
+        if (old) old.lighting = lighting;
+        else s.settings.themes.push({ name, lighting });
+        themeLast = old?.name ?? name;
+        log(`Lighting theme ${themeLast} saved`);
+        break;
+      }
+      case "delete_theme": {
+        const id = themeAction(a.name);
+        if (!s.settings.themes.some((x) => x.name === a.name)) throw "That theme no longer exists";
+        s.settings.themes = s.settings.themes.filter((x) => x.name !== a.name);
+        delete s.settings.shortcuts[id];
+        delete s.shortcut_keys[id];
+        if (s.recording_shortcut === id) stopRecording();
+        log(`Lighting theme ${a.name} deleted`);
+        break;
+      }
+      case "apply_theme":
+        applyTheme(a.name);
+        break;
+      case "set_brightness_key": {
+        stopRecording();
+        const problem = setBrightnessKey(a.vk);
+        if (problem) throw problem;
+        break;
+      }
       case "set_app_options":
         s.settings.close_to_tray = a.closeToTray;
         s.settings.start_with_windows = a.startWithWindows;
@@ -275,22 +447,25 @@ export const mock = {
     setTimeout(emit, 0);
     return undefined;
   },
-  /** Dev helper: pretend a key was pressed (same rules as the engine). */
-  key(vk: number) {
-    if (s.recording_key) {
-      s.recording_key = false;
-      if (vk !== 0x1b) { s.settings.brightness_key = vk; s.brightness_key_name = keyName(vk); log(`Brightness key set to ${keyName(vk)}`); }
-      else log("Brightness key unchanged");
-    } else if (vk === s.settings.brightness_key) {
-      const g = s.running_game ? [s.running_game, "*"].map((k) => s.settings.games[k]).find((p) => p?.enabled && p.lighting) : undefined;
-      const l = g?.lighting ?? s.settings.desktop.lighting;
-      l.brightness = [50, 100].find((x) => x > l.brightness) ?? 0;
-      log(`Lighting brightness ${l.brightness}%`);
-    } else return;
+  /** Dev helper: pretend a key was pressed (same rules as the engine), e.g. key(0x51, { ctrl: true, alt: true }) for Ctrl+Alt+Q. */
+  key(vk: number, mods: Partial<Omit<Chord, "vk">> = {}) {
+    const c: Chord = { vk, ctrl: false, alt: false, shift: false, win: false, ...mods };
+    if (isModifier(vk)) return;
+    if (recorder) {
+      if (vk === 0x1b) { log(`Recording cancelled, ${unchanged()}`); stopRecording(); }
+      else recordKeys(c);
+    } else if (isBrightness(s.settings, c)) {
+      setBrightness((b) => [50, 100].find((x) => x > b) ?? 0);
+    } else {
+      const id = actionFor(s.settings, c);
+      if (!id) return;
+      try { runAction(id); } catch (e) { log(`Shortcut did nothing. ${e}`); }
+    }
     emit();
   },
   /** Dev helper: pretend a game started. */
   run(id: string | null) {
+    if (id !== s.running_game) endThemeOver();
     s.running_game = id;
     syncPreset();
     emit();

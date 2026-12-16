@@ -4,6 +4,7 @@ import { api } from "../api";
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Switch, useAct } from "../components/controls";
+import { ShortcutsCard } from "../components/ShortcutsCard";
 import { useUpdates } from "../components/UpdateDialog";
 import { appVersion } from "../updater";
 
@@ -13,7 +14,7 @@ export function SettingsPage({ snap }: { snap: Snapshot }) {
   const { checkNow, checking } = useUpdates();
   const [version, setVersion] = useState("");
   useEffect(() => { appVersion().then(setVersion); }, []);
-  // Leaving the page stops a key recording, so a later keystroke elsewhere can't become the brightness key
+  // Leaving the page stops a key recording, so a later keystroke elsewhere can't become the brightness key or a shortcut
   useEffect(() => () => { api.recordKey(false).catch(() => {}); }, []);
   return (
     <div className="page" style={{ maxWidth: 880 }}>
@@ -54,6 +55,7 @@ export function SettingsPage({ snap }: { snap: Snapshot }) {
           </div>
         </div>
       </section>
+      <ShortcutsCard snap={snap} />
       <section className="card">
         <div className="option">
           <div className="text">
