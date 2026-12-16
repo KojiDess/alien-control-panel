@@ -17,10 +17,13 @@ Fan control uses the `AWCCWmiMethodFunction` WMI interface that Alienware Comman
 | Model | Fans | Lighting |
 | --- | --- | --- |
 | Alienware m15 R6 | Tested | AlienFX v4, named light map |
-| Other m15 / m17 / x15 / x17 / Area-51m, Dell G15 / G16 | Should work, untested | v4, v5 and v6 devices are detected; lights are numbered until you name them |
+| Alienware m15 R5 | Should work, untested | Named light map, untested |
+| Other m15 / m17 / x15 / x17 / Area-51m, Dell G15 / G16 | Should work, untested | v4, v5 and v6 devices are detected; a guided setup finds out which light is which |
 | Older models with 9 or 12-byte lighting reports (v2/v3) | Should work | Not supported yet |
 
-On a model without a light map, open **Lighting**, select a light and press **Identify**: it flashes so you can find it, then rename it and mark which lights belong to the keyboard. Light maps for more models are very welcome as pull requests (`src-tauri/src/lighting/mod.rs`, `known_map`).
+On a model without a light map, open **Lighting** and press **Start light setup**. It flashes the lights one by one, asks what each one is (keyboard, back light, alien head, power button, something else or nothing), and lets you put the keyboard zones in order. Until the setup is done, effects stay off on v4 and v6 devices and the lights show their static colors: the power button glitches when it is animated, and the app can't know which light it is. Afterwards, effects skip the power button and any light you didn't identify. RGB keyboards (v5) have no power button, so their effects work right away. You can run the setup again at any time, on any model.
+
+After the setup, **Copy light list** copies the model name, the device ID, the AlienFX version and what each light is. The app never sends it anywhere, but you can [post it as an issue](https://github.com/KojiDess/alien-control-panel/issues) so your model can be built in. Light maps are also very welcome as pull requests (`src-tauri/src/lighting/mod.rs`, `known_map`).
 
 ## Install
 
@@ -48,7 +51,7 @@ npm run tauri dev      # runs unelevated against a simulated laptop
 npm run tauri build    # release build, asks for admin when started
 ```
 
-`npm run dev` alone serves the UI in a browser with a mock backend. Set `ALIEN_PANEL_SIMULATE=1` to force the simulator in any build. `cargo test` in `src-tauri` runs the protocol and controller tests.
+`npm run dev` alone serves the UI in a browser with a mock backend. Add `?unmapped` to its address for a model without a light map. Set `ALIEN_PANEL_SIMULATE=1` to force the simulator in any build, or `ALIEN_PANEL_SIMULATE=unmapped` for one without a light map. `cargo test` in `src-tauri` runs the protocol and controller tests, and `npm test` the lighting logic of the UI (Node 22.18 or newer).
 
 To publish a release, bump the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`, optionally write `release-notes/<version>.md`, commit, then run `npm run release`. It builds, signs with the key in `~/.tauri/alien-control-panel.key` (or `TAURI_SIGNING_PRIVATE_KEY`), and uploads the installer, its signature and `latest.json`. Keep a backup of that key: without it, installed copies can't be updated anymore.
 
