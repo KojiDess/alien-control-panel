@@ -6,7 +6,7 @@
 //! fan is manual we hold the Custom thermal profile (the only one where boost is reliable),
 //! put back anything that overrides us, and force 100 % at the failsafe temperature.
 
-use super::journal::{Before, Journal, NoJournal};
+use super::journal::{Before, Journal};
 use super::*;
 use crate::activity;
 use crate::settings::{FanMode, FanSetting};
@@ -136,9 +136,9 @@ pub fn curve_value(points: &[(i32, u8)], temp: f64) -> f64 {
 }
 
 impl Controller {
-    /// Without a journal: the simulator and tests.
+    #[cfg(test)]
     pub fn new(dev: &mut dyn ThermalBackend, inv: &Inventory) -> Self {
-        Self::with_journal(dev, inv, Box::new(NoJournal))
+        Self::with_journal(dev, inv, Box::new(super::journal::NoJournal))
     }
 
     pub fn with_journal(dev: &mut dyn ThermalBackend, inv: &Inventory, mut journal: Box<dyn Journal>) -> Self {

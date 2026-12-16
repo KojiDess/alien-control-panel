@@ -73,6 +73,29 @@ fn types_text(vk: u16) -> bool {
         | 0xE5 | 0xE7)
 }
 
+/// Keys Windows or nearly every program already acts on. We only watch keys, so both would
+/// happen at once.
+fn reserved(c: &Chord) -> bool {
+    let ctrl_only = c.ctrl && !c.alt && !c.shift && !c.win;
+    let alt_only = c.alt && !c.ctrl && !c.win; // with or without Shift
+    match c.vk {
+        0x09 => c.alt || c.win,                                    // Alt+Tab, Win+Tab
+        VK_ESCAPE => alt_only || c.ctrl && !c.alt && !c.win,       // Start, Task Manager
+        0x73 => alt_only,                                          // Alt+F4
+        0x60..=0x6F => alt_only,                                   // types a character by its code
+        0x44 | 0x4C => c.win && !c.ctrl && !c.alt && !c.shift,     // Win+D, Win+L
+        0x41 | 0x43 | 0x53 | 0x56 | 0x58 | 0x59 | 0x5A => ctrl_only, // A C S V X Y Z
+        _ => false,
+    }
+}
+
+fn check_reserved(c: &Chord) -> Result<(), String> {
+    if reserved(c) {
+        return Err(format!("{} already does something in Windows or most programs, pick another", c.name()));
+    }
+    Ok(())
+}
+
 /// What a shortcut does. Its id is the key in `Settings::shortcuts`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -150,6 +173,7 @@ fn is_brightness(s: &Settings, c: &Chord) -> bool {
 
 /// May `c` run `action`? The answer names whatever already uses it.
 pub fn check_chord(s: &Settings, action: &str, c: &Chord) -> Result<(), String> {
+    check_reserved(c)?;
     if types_text(c.vk) && !c.guarded() {
         return Err("Hold Ctrl, Alt or Win with that key, or it would fire while you type".into());
     }
@@ -162,8 +186,14 @@ pub fn check_chord(s: &Settings, action: &str, c: &Chord) -> Result<(), String> 
     }
 }
 
-/// May `vk` become the brightness key, or is a shortcut using it?
-pub fn check_brightness_key(s: &Settings, vk: u16) -> Result<(), String> {
+/// May `c` become the brightness key? It is stored without its modifiers, so a key that types
+/// is refused even when recorded with Ctrl or Alt.
+pub fn check_brightness_key(s: &Settings, c: &Chord) -> Result<(), String> {
+    let vk = c.vk;
+    check_reserved(c)?;
+    if types_text(vk) || vk == VK_ESCAPE {
+        return Err("That key would change the lights while you type, pick a function key or a special key".into());
+    }
     let clash = |c: &Chord| c.vk == vk && (vk == crate::settings::FN_F7 || !c.guarded());
     match s.shortcuts.iter().find(|(_, c)| clash(c)) {
         Some((id, c)) => Err(format!("{} is already used by {}", c.name(), label(id))),
@@ -189,7 +219,7 @@ pub fn on_key(recording: bool, s: &Settings, c: &Chord) -> KeyAction {
         return KeyAction::Ignore;
     }
     if recording {
-        return if c.vk == VK_ESCAPE { KeyAction::Cancel } else { KeyAction::Record };
+        return if c.vk == VK_ESCAPE && !c.guarded() { KeyAction::Cancel } else { KeyAction::Record };
     }
     if is_brightness(s, c) {
         return KeyAction::Cycle;
@@ -299,16 +329,35 @@ mod tests {
     #[test]
     fn typing_keys_need_a_modifier() {
         let s = Settings::default();
-        for vk in [0x41, 0x30, 0x20, 0x0D, 0x09, 0x08, 0x25, 0x28, 0xBC, 0xDF, 0xE2, 0x65, 0x2E] {
+        for vk in [0x42, 0x30, 0x20, 0x0D, 0x08, 0x25, 0x28, 0xBC, 0xDF, 0xE2, 0x65, 0x2E] {
             assert!(check_chord(&s, "gmode", &plain(vk)).is_err(), "vk {vk:#x}");
             assert!(check_chord(&s, "gmode", &Chord { shift: true, ..plain(vk) }).is_err(), "Shift + vk {vk:#x}");
-            for c in [Chord { ctrl: true, ..plain(vk) }, Chord { alt: true, ..plain(vk) }, Chord { win: true, ..plain(vk) }] {
+            for c in [Chord { ctrl: true, ..plain(vk) }, ctrl_alt(vk), Chord { win: true, ..plain(vk) }] {
                 assert!(check_chord(&s, "gmode", &c).is_ok(), "{}", c.name());
             }
         }
         for vk in [0x70, 0x7B, 0x80, 0x13, 0x2C, 0xAD, 0xB7, 0x07] {
             assert!(check_chord(&s, "gmode", &plain(vk)).is_ok(), "vk {vk:#x}");
         }
+    }
+
+    /// tests/chords.json is shared with the simulator's copy of these rules.
+    #[test]
+    fn which_keys_are_allowed() {
+        let s = Settings::default();
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../tests/chords.json")).unwrap();
+        for c in cases {
+            let chord: Chord = serde_json::from_value(c["chord"].clone()).unwrap();
+            assert_eq!(check_chord(&s, "gmode", &chord).is_ok(), c["shortcut"], "{} as a shortcut", c["name"]);
+            assert_eq!(check_brightness_key(&s, &chord).is_ok(), c["brightness"], "{} as the brightness key", c["name"]);
+        }
+    }
+
+    #[test]
+    fn only_esc_by_itself_cancels() {
+        let s = Settings::default();
+        assert_eq!(on_key(true, &s, &plain(0x1B)), KeyAction::Cancel);
+        assert_eq!(on_key(true, &s, &Chord { ctrl: true, ..plain(0x1B) }), KeyAction::Record);
     }
 
     #[test]
@@ -330,8 +379,8 @@ mod tests {
         assert!(check_chord(&s, "gmode", &ctrl_alt(0x78)).is_ok());
 
         let s = with(&[("gmode", plain(0x78)), ("fans_bios", ctrl_alt(0x79))]);
-        assert_eq!(check_brightness_key(&s, 0x78).unwrap_err(), "F9 is already used by G-Mode");
-        assert!(check_brightness_key(&s, 0x79).is_ok());
+        assert_eq!(check_brightness_key(&s, &plain(0x78)).unwrap_err(), "F9 is already used by G-Mode");
+        assert!(check_brightness_key(&s, &plain(0x79)).is_ok());
     }
 
     #[test]

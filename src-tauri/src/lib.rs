@@ -194,6 +194,12 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Keys pressed from now on are meant for something else: stop recording one
+            if matches!(event, WindowEvent::Focused(false) | WindowEvent::CloseRequested { .. }) {
+                if let Some(e) = window.app_handle().try_state::<EngineHandle>() {
+                    e.post(Cmd::LeaveWindow);
+                }
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let to_tray = window
                     .app_handle()
