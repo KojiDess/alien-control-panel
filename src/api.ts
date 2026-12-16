@@ -1,4 +1,4 @@
-import type { FanSetting, GameProfile, LightingSetting, LightMeta, Snapshot } from "./types";
+import type { FanSetting, GameProfile, LightingSetting, LightMeta, SetupLight, Snapshot } from "./types";
 import { mock } from "./mock";
 
 const inTauri = "__TAURI_INTERNALS__" in window;
@@ -31,6 +31,7 @@ export const api = {
   setLightMeta: (key: string, meta: LightMeta) => call("set_light_meta", { key, meta }),
   addLight: (device: string, id: number) => call("add_light", { device, id }),
   identifyLight: (device: string, id: number) => call("identify_light", { device, id }),
+  saveLightSetup: (device: string, lights: SetupLight[]) => call("save_light_setup", { device, lights }),
   setGameProfile: (id: string, profile: GameProfile) => call("set_game_profile", { id, profile }),
   addGame: (exe: string) => call("add_game", { exe }),
   hideGame: (id: string, hide: boolean) => call("hide_game", { id, hide }),

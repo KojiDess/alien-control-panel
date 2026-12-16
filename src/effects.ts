@@ -1,6 +1,6 @@
 // Same maths as src-tauri/src/lighting/effects.rs, so the preview animates like the lights do.
 import type { DeviceView, LightingSetting } from "./types";
-import { lightKey } from "./types";
+import { lightKey } from "./types.ts"; // with extension: the tests run in Node
 
 const PERIOD = { slow: 6000, medium: 3000, fast: 1500 } as const;
 
@@ -17,11 +17,13 @@ const hue = (h: number): Rgb => {
 
 export const animated = (s: LightingSetting) => (s.effect?.kind ?? "static") !== "static";
 
-/** Lights that effects animate, in travel order: keyboard zones by id, then the rest by id, never the power button */
+/** Lights that effects animate, in travel order: keyboard zones left to right as placed in the light
+ *  setup (else by id), then the rest by id, never a steady light. Same as `travel_order` in
+ *  src-tauri/src/lighting/mod.rs; both are tested against tests/light-order.json */
 export function lightOrder(devices: DeviceView[]): string[] {
   return devices
-    .flatMap((d) => d.lights.filter((l) => !l.power).map((l) => ({ k: lightKey(d.key, l.id), kb: l.keyboard, id: l.id })))
-    .sort((a, b) => Number(!a.kb) - Number(!b.kb) || a.id - b.id)
+    .flatMap((d) => d.lights.filter((l) => !l.power && !l.steady).map((l) => ({ k: lightKey(d.key, l.id), kb: l.keyboard, pos: l.position ?? 255, id: l.id })))
+    .sort((a, b) => Number(!a.kb) - Number(!b.kb) || a.pos - b.pos || a.id - b.id || (a.k < b.k ? -1 : 1))
     .map((x) => x.k);
 }
 

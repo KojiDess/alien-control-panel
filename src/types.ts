@@ -60,9 +60,26 @@ export interface GameProfile {
   turbo: Boost | null;
 }
 
+/** What a light is, as answered in the light setup; "none" = nothing lit up, so it is hidden */
+export type LightRole = "keyboard" | "back" | "head" | "power" | "other" | "none";
+
 export interface LightMeta {
   name: string | null;
   keyboard: boolean | null;
+  /** Set by the light setup only */
+  role?: LightRole | null;
+  position?: number | null;
+}
+
+/** One light of a finished light setup */
+export interface SetupLight {
+  id: number;
+  /** null = skipped */
+  role: LightRole | null;
+  /** null = unchanged */
+  name: string | null;
+  /** Keyboard zones: place from the left, 0 first */
+  position: number | null;
 }
 
 export interface Settings {
@@ -72,6 +89,8 @@ export interface Settings {
   hidden_games: string[];
   light_meta: Record<string, LightMeta>;
   extra_lights: Record<string, number[]>;
+  /** Device keys whose light setup is finished */
+  light_setup_done: string[];
   kill_awcc: boolean;
   close_to_tray: boolean;
   start_with_windows: boolean;
@@ -96,6 +115,12 @@ export interface LightInfo {
   keyboard: boolean;
   /** The power button: always a steady color, effects leave it alone */
   power?: boolean;
+  /** From the light setup; null = going by map, name and keyboard flag */
+  role?: LightRole | null;
+  /** Keyboard zones: place from the left, when the light setup recorded it */
+  position?: number | null;
+  /** Effects leave it on its own color: the power button, or a light that may be it */
+  steady?: boolean;
 }
 
 export interface DeviceView {
@@ -104,6 +129,14 @@ export interface DeviceView {
   api: "V4" | "V5" | "V6";
   mapped: boolean;
   lights: LightInfo[];
+  /** Lights that lit nothing in the light setup; only a new setup shows them */
+  hidden: LightInfo[];
+  /** Effects are off here until the light setup is done */
+  needs_setup: boolean;
+  /** Id of the light flashing right now */
+  flashing: number | null;
+  /** Browser simulator only: where its numbered lights really are */
+  sim_lights?: LightInfo[];
 }
 
 export interface Snapshot {

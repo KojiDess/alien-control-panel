@@ -16,7 +16,7 @@ export function Lighting({ snap }: { snap: Snapshot }) {
           <p>{gameLight ? `${game!.name} is running with its own colors. These are the Desktop colors, used when it closes` : "Desktop colors, used when no game profile changes them"}</p>
         </div>
       </div>
-      <LightingEditor devices={snap.lighting} value={draft} onChange={setDraft} settings={snap.settings} manage />
+      <LightingEditor devices={snap.lighting} value={draft} onChange={setDraft} settings={snap.settings} manage model={snap.model} simulated={snap.simulated} />
     </div>
   );
 }

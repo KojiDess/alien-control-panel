@@ -1,15 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { Crosshair, Keyboard, Lightbulb, Plus } from "lucide-react";
+import { Crosshair, Info, Keyboard, Lightbulb, Plus } from "lucide-react";
 import type { DeviceView, EffectKind, LightingSetting, Settings, Speed } from "../types";
 import { animated, frameColors, lightOrder } from "../effects";
 import { lightKey } from "../types";
+import { flashView, isBackLight } from "../lights";
 import { LaptopRender } from "./LaptopRender";
+import { LightSetup, ShareLights } from "./LightSetup";
 import { Segmented, Slider, Switch, useAct } from "./controls";
 import { api } from "../api";
-
-/** Back lighting: the rear lights plus the alien head on the lid, by name ("Back …", "Rear …",
- *  "Alien head", "Logo", "Lid …") in the light maps, or as the user named them on unmapped models */
-const isBackLight = (name: string, keyboard: boolean) => !keyboard && /\b(back|rear|lid|logo)\b|alien\s*head/i.test(name);
 
 const EFFECTS: { value: EffectKind; label: string }[] = [
   { value: "static", label: "Static" },
@@ -48,16 +46,27 @@ function useFrameColors(value: LightingSetting, devices: DeviceView[]) {
 
 const PALETTE = ["#1fd3e6", "#ffffff", "#ff3b30", "#ff9f0a", "#f2e14c", "#30d158", "#2f6bff", "#bf5af2"];
 
-export function LightingEditor({ devices, value, onChange, settings, manage }: {
-  devices: DeviceView[]; value: LightingSetting; onChange: (v: LightingSetting) => void; settings: Settings; manage?: boolean;
+export function LightingEditor({ devices, value, onChange, settings, manage, model = "", simulated }: {
+  devices: DeviceView[]; value: LightingSetting; onChange: (v: LightingSetting) => void; settings: Settings;
+  /** The Lighting page: also rename, flash, add and set up lights */
+  manage?: boolean;
+  /** For the light setup */
+  model?: string; simulated?: boolean;
 }) {
   const act = useAct();
   const all = devices.flatMap((d) => d.lights.map((l) => ({ device: d, light: l, key: lightKey(d.key, l.id) })));
-  const [sel, setSel] = useState<string | undefined>(all.find((x) => x.light.keyboard)?.key ?? all[0]?.key);
-  const cur = all.find((x) => x.key === sel);
+  const [picked, setSel] = useState<string | undefined>(all.find((x) => x.light.keyboard)?.key ?? all[0]?.key);
+  // The picked light can go away: the light setup hides unused ones.
+  const cur = all.find((x) => x.key === picked) ?? all[0];
+  const sel = cur?.key;
+  const [setupKey, setSetupKey] = useState<string | null>(null);
+  const setupDevice = devices.find((d) => d.key === setupKey);
+  const waiting = devices.filter((d) => d.needs_setup);
+  const effectsOff = waiting.length > 0 && !lightOrder(devices).length;
   const color = sel ? value.colors[sel] : undefined;
   const [newId, setNewId] = useState("");
   const shown = useFrameColors(value, devices);
+  const flash = flashView(devices);
   const effect = value.effect ?? { kind: "static", speed: "medium", color2: null };
   const setEffect = (e: Partial<typeof effect>) => onChange({ ...value, effect: { ...effect, ...e } });
 
@@ -70,7 +79,14 @@ export function LightingEditor({ devices, value, onChange, settings, manage }: {
     onChange({ ...value, colors });
   };
   const keyboardKeys = all.filter((x) => x.light.keyboard).map((x) => x.key);
-  const backKeys = all.filter((x) => isBackLight(x.light.name, x.light.keyboard)).map((x) => x.key);
+  const backKeys = all.filter((x) => isBackLight(x.light)).map((x) => x.key);
+
+  const steadyNote =
+    effect.kind === "static" ? ""
+    : waiting.length ? ". Lights that aren't set up yet keep their own color until the light setup is done"
+    : all.some((x) => x.light.steady && !x.light.power) ? ". The power button and lights you haven't identified keep their own color"
+    : all.some((x) => x.light.power) ? ". The power button keeps its own color"
+    : "";
 
   if (!devices.length)
     return (
@@ -84,13 +100,32 @@ export function LightingEditor({ devices, value, onChange, settings, manage }: {
     <div className={`light-layout${manage ? "" : " stacked"}`}>
       <div className="stack">
         <div className="render">
-          <LaptopRender devices={devices} colors={shown} brightness={value.brightness} selected={sel} onSelect={setSel} />
+          <LaptopRender devices={flash?.devices ?? devices} colors={flash?.colors ?? shown} brightness={flash ? 100 : value.brightness} selected={flash ? undefined : sel} onSelect={setSel} />
         </div>
-        {devices.some((d) => !d.mapped) && (
-          <p className="hint" style={{ margin: 0 }}>
-            This model has no light map yet, so lights are numbered. Use Identify to find each one, then rename it and mark keyboard zones. Name rear lights Back or Rear, and the lid logo Alien head, to use Whole back lighting
-          </p>
-        )}
+        {manage && devices.map((d) => d.needs_setup ? (
+          <div key={d.key} className="banner" style={{ alignItems: "center" }}>
+            <Info size={16} strokeWidth={1.5} />
+            <div style={{ flex: 1 }}>
+              <strong>The app doesn't know this model's lights yet{devices.length > 1 ? ` (${d.key})` : ""}</strong>
+              <div>The light setup flashes each one and asks what it is. Effects stay off until it's done, because the power button glitches when it's animated</div>
+            </div>
+            <button className="btn primary" onClick={() => setSetupKey(d.key)}>Start light setup</button>
+          </div>
+        ) : (
+          <div key={d.key} className="stack-sm">
+            <div className="inline">
+              <button className="btn small" onClick={() => setSetupKey(d.key)}>Run light setup</button>
+              <span className="hint">Flashes each light and asks what it is{devices.length > 1 ? ` (${d.key})` : ""}</span>
+            </div>
+            {settings.light_setup_done.includes(d.key) && (
+              <details>
+                <summary className="secondary" style={{ fontSize: 13, cursor: "pointer" }}>Share your light list</summary>
+                <div style={{ marginTop: 8 }}><ShareLights model={model} device={d} /></div>
+              </details>
+            )}
+          </div>
+        ))}
+        {manage && setupDevice && <LightSetup key={setupDevice.key} device={setupDevice} model={model} simulated={simulated} onClose={() => setSetupKey(null)} />}
       </div>
       <div className="card stack">
         <div className="stack-sm">
@@ -103,17 +138,26 @@ export function LightingEditor({ devices, value, onChange, settings, manage }: {
 
         <div className="stack-sm" style={{ borderTop: "1px solid var(--line)", paddingTop: 16 }}>
           <span className="section-label" style={{ margin: 0 }}>Effect</span>
-          <select className="select" aria-label="Effect" value={effect.kind} onChange={(e) => setEffect({ kind: e.target.value as EffectKind })}>
+          <select className="select" aria-label="Effect" aria-describedby="effect-hint" disabled={effectsOff} value={effect.kind} onChange={(e) => setEffect({ kind: e.target.value as EffectKind })}>
             {EFFECTS.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
           </select>
-          <span className="secondary" style={{ fontSize: 13 }}>{EFFECT_HINT[effect.kind]}{effect.kind !== "static" && all.some((x) => x.light.power) ? ". The power button keeps its own color" : ""}</span>
-          {effect.kind !== "static" && (
+          <span id="effect-hint" className="secondary" style={{ fontSize: 13 }}>
+            {effectsOff
+              ? "Effects are off until the light setup is done. The power button glitches when it's animated, and the app doesn't know yet which light that is"
+              : `${EFFECT_HINT[effect.kind]}${steadyNote}`}
+          </span>
+          {waiting.length > 0 && (manage ? (
+            <div><button className="btn small" onClick={() => setSetupKey(waiting[0].key)}>Start light setup</button></div>
+          ) : (
+            <span className="hint">You can start it on the Lighting page</span>
+          ))}
+          {effect.kind !== "static" && !effectsOff && (
             <div className="inline" style={{ justifyContent: "space-between", marginTop: 4 }}>
               <span className="secondary" style={{ fontSize: 13 }}>Speed</span>
               <Segmented label="Speed" value={effect.speed} options={SPEEDS} onChange={(speed) => setEffect({ speed })} />
             </div>
           )}
-          {effect.kind === "morph" && (
+          {effect.kind === "morph" && !effectsOff && (
             <div className="stack-sm" style={{ marginTop: 4 }}>
               <span className="secondary" style={{ fontSize: 13 }}>Second color</span>
               <div className="palette">
@@ -162,13 +206,13 @@ export function LightingEditor({ devices, value, onChange, settings, manage }: {
                 <button className="btn small" disabled={!keyboardKeys.length} title={keyboardKeys.length ? undefined : "No light is marked as part of the keyboard"} onClick={() => setColors(keyboardKeys, color ?? null)}>
                   <Keyboard size={14} strokeWidth={1.5} /> Whole keyboard
                 </button>
-                <button className="btn small" disabled={!backKeys.length} title={backKeys.length ? undefined : "No light is named Back, Rear or Alien head"} onClick={() => setColors(backKeys, color ?? null)}>
+                <button className="btn small" disabled={!backKeys.length} title={backKeys.length ? undefined : "No light is known as a back light or the alien head"} onClick={() => setColors(backKeys, color ?? null)}>
                   <Lightbulb size={14} strokeWidth={1.5} /> Whole back lighting
                 </button>
                 <button className="btn small" onClick={() => setColors(all.map((x) => x.key), color ?? null)}>Every light</button>
               </div>
             </div>
-            {manage && (
+            {manage && cur.light.role !== "power" && (
               <div className="inline" style={{ justifyContent: "space-between", marginTop: 8 }}>
                 <span className="secondary" style={{ fontSize: 13 }}>Part of the keyboard</span>
                 <Switch label="Part of the keyboard" checked={cur.light.keyboard} onChange={(k) => act(api.setLightMeta(cur.key, { name: settings.light_meta[cur.key]?.name ?? null, keyboard: k }))} />

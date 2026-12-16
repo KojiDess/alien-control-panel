@@ -1,6 +1,7 @@
 // Browser-only stand-in for the Rust engine, so the UI can be developed and previewed
 // without Tauri or Alienware hardware. Never used inside the app.
 import type { FanSetting, FanState, Snapshot, Boost } from "./types";
+import { editMeta, mappedDevice, resolveDevice, saveSetup, unmappedDevice } from "./mock-lights";
 
 const now = () => Date.now();
 
@@ -18,10 +19,14 @@ const fan = (id: number, label: string, max: number, rpm: number): FanState => (
   id, label, max, rpm, boost: 0, goal: null, status: "bios", overrides: 0, history: Array.from({ length: 90 }, () => [rpm, null]),
 });
 
+/** ?unmapped in the URL simulates a model without a light map */
+const UNMAPPED = new URLSearchParams(window.location.search).has("unmapped");
+const LIGHTS = UNMAPPED ? unmappedDevice() : mappedDevice();
+
 const s: Snapshot = {
   simulated: true,
   elevated: false,
-  model: "Alienware m15 R6",
+  model: UNMAPPED ? "Alienware m17 R4" : "Alienware m15 R6",
   thermal_error: null,
   fans: [fan(0x32, "CPU fan", 4900, 2290), fan(0x33, "GPU fan", 5100, 2610)],
   sensors: [
@@ -42,21 +47,7 @@ const s: Snapshot = {
   in_control: false,
   kill: { active: false, kills: 0, agents: ["AWCC.SCSubAgent.exe", "AWPerformance.UCSubAgent.exe"], services: ["DellTechHub"] },
   turbo: { off: false, mode: "normal", original: "Aggressive" },
-  lighting: [
-    {
-      key: "187c:0550", name: "Lighting controller", api: "V4", mapped: true,
-      lights: [
-        { id: 0, name: "Back right", keyboard: false },
-        { id: 1, name: "Back left", keyboard: false },
-        { id: 2, name: "Power button", keyboard: false, power: true },
-        { id: 3, name: "Alien head", keyboard: false },
-        { id: 4, name: "Keyboard left", keyboard: true },
-        { id: 5, name: "Keyboard center-left", keyboard: true },
-        { id: 6, name: "Keyboard center-right", keyboard: true },
-        { id: 7, name: "Keyboard right", keyboard: true },
-      ],
-    },
-  ],
+  lighting: [], // see relight
   settings: {
     desktop: {
       fans: {},
@@ -64,20 +55,21 @@ const s: Snapshot = {
         brightness: 80,
         effect: { kind: "static", speed: "medium", color2: null },
         colors: {
-          "187c:0550/0": "#1fd3e6", "187c:0550/1": "#1fd3e6", "187c:0550/2": "#e9fbfd", "187c:0550/3": "#1fd3e6",
-          "187c:0550/4": "#0b8fa3", "187c:0550/5": "#1fd3e6", "187c:0550/6": "#1fd3e6", "187c:0550/7": "#0b8fa3",
+          [`${LIGHTS.key}/0`]: "#1fd3e6", [`${LIGHTS.key}/1`]: "#1fd3e6", [`${LIGHTS.key}/2`]: "#e9fbfd", [`${LIGHTS.key}/3`]: "#1fd3e6",
+          [`${LIGHTS.key}/4`]: "#0b8fa3", [`${LIGHTS.key}/5`]: "#1fd3e6", [`${LIGHTS.key}/6`]: "#1fd3e6", [`${LIGHTS.key}/7`]: "#0b8fa3",
         },
       },
       turbo_off: false,
     },
     games: {
-      "steam:1091500": { enabled: true, thermal: null, fans: { "50": { mode: "fixed", target: 80, curve: [], sensor: null } }, lighting: { brightness: 100, effect: { kind: "breathing", speed: "medium", color2: null }, colors: { "187c:0550/4": "#f2e14c", "187c:0550/5": "#f2e14c", "187c:0550/6": "#f2e14c", "187c:0550/7": "#f2e14c" } }, turbo: null },
+      "steam:1091500": { enabled: true, thermal: null, fans: { "50": { mode: "fixed", target: 80, curve: [], sensor: null } }, lighting: { brightness: 100, effect: { kind: "breathing", speed: "medium", color2: null }, colors: { [`${LIGHTS.key}/4`]: "#f2e14c", [`${LIGHTS.key}/5`]: "#f2e14c", [`${LIGHTS.key}/6`]: "#f2e14c", [`${LIGHTS.key}/7`]: "#f2e14c" } }, turbo: null },
       "*": { enabled: true, thermal: 0xa1, fans: null, lighting: null, turbo: "aggressive" },
     },
     manual_games: [],
     hidden_games: [],
     light_meta: {},
     extra_lights: {},
+    light_setup_done: [],
     kill_awcc: false,
     close_to_tray: true,
     brightness_key: 0x81,
@@ -104,6 +96,11 @@ const log = (m: string) => {
 };
 log("Simulator: 2 fans, 2 sensors, 6 thermal profiles");
 log("Game library: 6 games found");
+
+let flashing: number | null = null;
+let flashTimer: number | undefined;
+const relight = () => { s.lighting = [resolveDevice(LIGHTS, s.settings, flashing)]; };
+relight();
 
 const listeners = new Set<(s: Snapshot) => void>();
 const emit = () => {
@@ -227,20 +224,27 @@ export const mock = {
         s.settings.desktop.lighting = a.setting;
         break;
       case "set_light_meta":
-        s.settings.light_meta[a.key] = a.meta;
-        for (const d of s.lighting) for (const l of d.lights) {
-          const m = s.settings.light_meta[`${d.key}/${l.id}`];
-          if (m?.name) l.name = m.name;
-          if (m?.keyboard != null) l.keyboard = m.keyboard;
-        }
+        s.settings.light_meta[a.key] = editMeta(s.settings.light_meta[a.key], a.meta);
+        relight();
         break;
       case "add_light": {
-        const d = s.lighting.find((x) => x.key === a.device);
-        if (d && !d.lights.some((l) => l.id === a.id)) d.lights.push({ id: a.id, name: `Light ${a.id + 1}`, keyboard: false });
+        const ids = (s.settings.extra_lights[a.device] ??= []);
+        if (!ids.includes(a.id)) ids.push(a.id);
+        relight();
         break;
       }
       case "identify_light":
-        log(`Flashing light ${a.id + 1}`);
+        window.clearTimeout(flashTimer);
+        flashing = a.id;
+        relight();
+        flashTimer = window.setTimeout(() => { flashing = null; relight(); emit(); }, 2000);
+        break;
+      case "save_light_setup":
+        saveSetup(s.settings, a.device, a.lights);
+        window.clearTimeout(flashTimer);
+        flashing = null;
+        relight();
+        log(`Light setup saved for ${a.device}`);
         break;
       case "set_game_profile":
         s.settings.games[a.id] = a.profile;

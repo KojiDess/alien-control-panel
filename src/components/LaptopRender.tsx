@@ -1,4 +1,4 @@
-import type { DeviceView, LightInfo } from "../types";
+import type { DeviceView, LightInfo, LightRole } from "../types";
 import { lightKey } from "../types";
 
 export interface Placed {
@@ -8,7 +8,7 @@ export interface Placed {
 
 const ROWS = [14, 14, 14, 13, 12, 9];
 
-/** Where each light sits on the machine, guessed from its name and keyboard flag. */
+/** Where each light sits on the machine, by its role from the light setup, else guessed from its name. */
 export function placeLights(devices: DeviceView[]) {
   const keyboard: Placed[] = [];
   const rear: { left?: Placed; right?: Placed; center: Placed[] } = { center: [] };
@@ -19,15 +19,18 @@ export function placeLights(devices: DeviceView[]) {
     for (const l of d.lights) {
       const p = { device: d.key, light: l };
       const n = l.name.toLowerCase();
+      const is = (role: LightRole, names: RegExp) => (l.role ? l.role === role : names.test(n));
       if (l.keyboard) keyboard.push(p);
-      else if (/back|rear|tron/.test(n)) {
+      else if (is("back", /back|rear|tron/)) {
         if (/left/.test(n) && !rear.left) rear.left = p;
         else if (/right/.test(n) && !rear.right) rear.right = p;
-        else rear.center.push(p);
-      } else if (/power/.test(n) && !power) power = p;
-      else if (/head|logo|alien/.test(n) && !logo) logo = p;
+        else if (!rear.center.length) rear.center.push(p);
+        else other.push(p);
+      } else if (is("power", /power/) && !power) power = p;
+      else if (is("head", /head|logo|alien/) && !logo) logo = p;
       else other.push(p);
     }
+  keyboard.sort((a, b) => (a.light.position ?? 255) - (b.light.position ?? 255));
   return { keyboard, rear, power, logo, other };
 }
 
@@ -125,6 +128,21 @@ export function LaptopRender({ devices, colors, brightness, selected, onSelect }
       </g>
       {/* touchpad */}
       <rect x={300} y={356} width={200} height={78} rx={10} fill="#1c1c1f" stroke="rgba(237,237,237,0.08)" />
+      {/* lights whose place is unknown: numbered dots on both sides of the touchpad */}
+      {pl.other.slice(0, 32).map((p, i) => {
+        const c = col(p);
+        const cx = (i % 16 < 8 ? 78 : 540) + (i % 8) * 26;
+        const cy = 374 + Math.floor(i / 16) * 36;
+        return (
+          <g key={lightKey(p.device, p.light.id)} className="zone" onClick={() => pick(p)}>
+            <title>{p.light.name}</title>
+            {c && <circle cx={cx} cy={cy} r={9} fill={c.color} opacity={c.o * 0.6} filter="url(#bloom)" />}
+            <circle cx={cx} cy={cy} r={7} fill={c ? c.color : "#101012"} fillOpacity={c ? c.o : 1} stroke="rgba(237,237,237,0.2)" />
+            <text x={cx} y={cy + 19} textAnchor="middle" fontSize={9} fill="var(--muted)">{p.light.id}</text>
+            {isSel(p) && <circle cx={cx} cy={cy} r={11} fill="none" stroke="var(--text)" strokeWidth={1.5} />}
+          </g>
+        );
+      })}
     </svg>
   );
 }
