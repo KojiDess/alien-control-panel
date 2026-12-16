@@ -1,0 +1,49 @@
+[
+  {
+    "name": "keyboard by id, then the rest, no power button",
+    "devices": [
+      { "key": "187c:0550", "lights": [
+        { "id": 0, "keyboard": false }, { "id": 1, "keyboard": false }, { "id": 2, "keyboard": false, "power": true, "steady": true },
+        { "id": 3, "keyboard": false }, { "id": 4, "keyboard": true }, { "id": 5, "keyboard": true }
+      ] }
+    ],
+    "order": ["187c:0550/4", "187c:0550/5", "187c:0550/0", "187c:0550/1", "187c:0550/3"]
+  },
+  {
+    "name": "the places from the setup beat the ids",
+    "devices": [
+      { "key": "187c:0551", "lights": [
+        { "id": 0, "keyboard": false }, { "id": 1, "keyboard": true, "position": 2 },
+        { "id": 4, "keyboard": true, "position": 0 }, { "id": 5, "keyboard": true, "position": 1 }
+      ] }
+    ],
+    "order": ["187c:0551/4", "187c:0551/5", "187c:0551/1", "187c:0551/0"]
+  },
+  {
+    "name": "keyboard zones without a place come after the placed ones",
+    "devices": [
+      { "key": "187c:0551", "lights": [
+        { "id": 0, "keyboard": true }, { "id": 3, "keyboard": true, "position": 1 },
+        { "id": 9, "keyboard": true, "position": 0 }, { "id": 10, "keyboard": true }
+      ] }
+    ],
+    "order": ["187c:0551/9", "187c:0551/3", "187c:0551/0", "187c:0551/10"]
+  },
+  {
+    "name": "steady lights take no part",
+    "devices": [
+      { "key": "187c:0551", "lights": [
+        { "id": 0, "keyboard": true, "steady": true }, { "id": 1, "keyboard": false, "steady": true }
+      ] }
+    ],
+    "order": []
+  },
+  {
+    "name": "two devices, ties broken by device key whatever their order",
+    "devices": [
+      { "key": "187c:0550", "lights": [{ "id": 0, "keyboard": true }, { "id": 1, "keyboard": false }] },
+      { "key": "0d62:aabc", "lights": [{ "id": 0, "keyboard": true }, { "id": 1, "keyboard": true }] }
+    ],
+    "order": ["0d62:aabc/0", "187c:0550/0", "0d62:aabc/1", "187c:0550/1"]
+  }
+]

@@ -139,11 +139,28 @@ pub struct ManualGame {
     pub exe: String,
 }
 
+/// What a light is, as the user answered in the light setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LightRole {
+    Keyboard,
+    Back,
+    Head,
+    Power,
+    Other,
+    /// Nothing lit up: this id is not used, the light is hidden.
+    None,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct LightMeta {
     pub name: Option<String>,
     pub keyboard: Option<bool>,
+    /// Wins over the model's light map, the name and `keyboard`.
+    pub role: Option<LightRole>,
+    /// Keyboard zones: place from the left, 0 first.
+    pub position: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -157,6 +174,8 @@ pub struct Settings {
     pub light_meta: BTreeMap<String, LightMeta>,
     /// device key → extra light ids the user added for unmapped models
     pub extra_lights: BTreeMap<String, Vec<u8>>,
+    /// Device keys whose light setup is finished.
+    pub light_setup_done: Vec<String>,
     pub kill_awcc: bool,
     pub close_to_tray: bool,
     pub start_with_windows: bool,
@@ -173,6 +192,7 @@ impl Default for Settings {
             hidden_games: Vec::new(),
             light_meta: BTreeMap::new(),
             extra_lights: BTreeMap::new(),
+            light_setup_done: Vec::new(),
             kill_awcc: false,
             close_to_tray: true,
             start_with_windows: false,
@@ -264,6 +284,16 @@ mod tests {
         assert!(s.desktop.turbo_off);
         assert_eq!(s.desktop.lighting.brightness, 100);
         assert!(s.close_to_tray);
+    }
+
+    #[test]
+    fn light_names_from_before_the_light_setup_load_unchanged() {
+        let json = r#"{"light_meta":{"187c:0550/1":{"name":"Rear","keyboard":false},"187c:0550/2":{"name":null,"keyboard":true}},"extra_lights":{"187c:0550":[9]}}"#;
+        let s: Settings = serde_json::from_str(json).unwrap();
+        assert_eq!(s.light_meta["187c:0550/1"], LightMeta { name: Some("Rear".into()), keyboard: Some(false), role: None, position: None });
+        assert_eq!(s.light_meta["187c:0550/2"].keyboard, Some(true));
+        assert_eq!(s.extra_lights["187c:0550"], [9]);
+        assert!(s.light_setup_done.is_empty());
     }
 
     #[test]

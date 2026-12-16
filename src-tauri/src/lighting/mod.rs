@@ -1,27 +1,34 @@
 //! AlienFX lighting: find the lighting controllers, name their lights, and apply colors.
 //!
-//! Known models get a named light map. Unknown models get numbered lights; the user can find
-//! each one with "Identify" (it flashes), rename it, mark it as keyboard, or add more IDs.
+//! Known models get a named light map. Unknown models get numbered lights until the user runs
+//! the light setup (`setup`), which flashes each one and asks what it is; effects wait for it.
 
 pub mod hid;
 pub mod effects;
 pub mod protocol;
+pub mod setup;
 
 use crate::activity;
-use crate::settings::{LightingSetting, Settings};
+use crate::settings::{LightRole, LightingSetting, Settings};
 use anyhow::{anyhow, Result};
 use protocol::{v4, v5, v6, Api, Rgb};
 use serde::Serialize;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct LightInfo {
     pub id: u8,
     pub name: String,
     pub keyboard: bool,
     /// The power button: always a steady color, effects leave it alone.
     pub power: bool,
+    /// What the user said it is in the light setup; None = going by map, name and flag.
+    pub role: Option<LightRole>,
+    /// Keyboard zones: place from the left, when the light setup recorded it.
+    pub position: Option<u8>,
+    /// Effects leave it on its own color: the power button, or a light that may be it.
+    pub steady: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -32,7 +39,23 @@ pub struct DeviceView {
     /// true when the lights come from a known model map rather than generic numbering
     pub mapped: bool,
     pub lights: Vec<LightInfo>,
+    /// Ids that lit nothing in the light setup. Only a new setup shows them.
+    pub hidden: Vec<LightInfo>,
+    /// Effects are off here until the light setup is done.
+    pub needs_setup: bool,
+    /// The light flashing right now.
+    pub flashing: Option<u8>,
 }
+
+/// A light switched on alone so the user can find it.
+struct Flash {
+    device: String,
+    id: u8,
+    until: Instant,
+}
+
+/// One steady flash, not a blink: the power button glitches when it is written to often.
+const FLASH: Duration = Duration::from_secs(2);
 
 struct Device {
     key: String,
@@ -76,7 +99,7 @@ pub fn light_key(device: &str, id: u8) -> String {
 }
 
 fn named(list: &[(u8, &str, bool)]) -> Vec<LightInfo> {
-    list.iter().map(|&(id, name, keyboard)| LightInfo { id, name: name.into(), keyboard, power: false }).collect()
+    list.iter().map(|&(id, name, keyboard)| LightInfo { id, name: name.into(), keyboard, ..Default::default() }).collect()
 }
 
 /// Light maps for models we know. `model` is the BIOS product name, e.g. "Alienware m15 R6".
@@ -99,8 +122,8 @@ fn known_map(vid: u16, pid: u16, model: &str) -> Option<Vec<LightInfo>> {
 
 fn generic_map(api: Api) -> Vec<LightInfo> {
     match api {
-        Api::V5 => (0..4).map(|i| LightInfo { id: i, name: format!("Keyboard zone {}", i + 1), keyboard: true, power: false }).collect(),
-        Api::V4 | Api::V6 => (0..8).map(|i| LightInfo { id: i, name: format!("Light {}", i + 1), keyboard: false, power: false }).collect(),
+        Api::V5 => (0..4).map(|i| LightInfo { id: i, name: format!("Keyboard zone {}", i + 1), keyboard: true, ..Default::default() }).collect(),
+        Api::V4 | Api::V6 => (0..8).map(|i| LightInfo { id: i, name: format!("Light {}", i + 1), keyboard: false, ..Default::default() }).collect(),
     }
 }
 
@@ -122,25 +145,16 @@ pub fn parse_hex(s: &str) -> Option<Rgb> {
 pub struct Lighting {
     devices: Vec<Device>,
     last: Option<LightingSetting>,
+    flash: Option<Flash>,
     pub simulated: bool,
 }
 
 impl Lighting {
+    /// `ALIEN_PANEL_SIMULATE=unmapped` simulates a model without a light map.
     pub fn discover(simulated: bool, model: &str) -> Self {
         let mut devices = Vec::new();
         if simulated {
-            devices.push(Device {
-                key: "187c:0550".into(),
-                name: "Lighting controller (simulated)".into(),
-                api: Api::V4,
-                mapped: true,
-                base: known_map(0x187C, 0x0550, "Alienware m15 R6").unwrap(),
-                hid: None,
-                feature_len: 0,
-                v6_ready: false,
-                errors: ErrorGate::default(),
-                last_brightness: None,
-            });
+            devices.push(simulated_device(std::env::var_os("ALIEN_PANEL_SIMULATE").is_some_and(|v| v == "unmapped")));
         } else {
             for info in hid::enumerate(&[0x187C, 0x0D62]) {
                 let Some(api) = Api::detect(info.vid, info.usage, info.output_len, info.feature_len) else { continue };
@@ -175,32 +189,50 @@ impl Lighting {
                 });
             }
         }
-        Self { devices, last: None, simulated }
+        Self { devices, last: None, flash: None, simulated }
     }
 
-    /// The lights effects animate, in the order they travel: keyboard zones first (left to
-    /// right by id), then the other lights by id. The power button is left out: it glitches
-    /// when animated, so it keeps its own color.
+    /// The lights effects animate, in the order they travel. Every profile's effect goes
+    /// through here, so a light left out (`steady`) is never animated.
     pub fn order(&self, s: &Settings) -> Vec<String> {
-        let mut all: Vec<(bool, u8, String)> = Vec::new();
-        for d in &self.devices {
-            for l in lights_of(d, s).into_iter().filter(|l| !l.power) {
-                all.push((!l.keyboard, l.id, light_key(&d.key, l.id)));
-            }
-        }
-        all.sort();
-        all.into_iter().map(|(.., k)| k).collect()
+        let lights: Vec<_> = self.devices.iter().map(|d| (d.key.as_str(), lights_of(d, s))).collect();
+        travel_order(&lights)
     }
 
     pub fn views(&self, s: &Settings) -> Vec<DeviceView> {
         self.devices
             .iter()
-            .map(|d| DeviceView { key: d.key.clone(), name: d.name.clone(), api: d.api, mapped: d.mapped, lights: lights_of(d, s) })
+            .map(|d| DeviceView {
+                key: d.key.clone(),
+                name: d.name.clone(),
+                api: d.api,
+                mapped: d.mapped,
+                lights: lights_of(d, s),
+                hidden: all_lights(d, s).into_iter().filter(is_hidden).collect(),
+                needs_setup: setup::needs_setup(d.mapped, d.api, &d.key, s),
+                flashing: self.flash.as_ref().filter(|f| f.device == d.key).map(|f| f.id),
+            })
             .collect()
     }
 
-    /// Send colors if they changed since the last call (or `force`).
+    /// Check and store a finished light setup, then show the normal colors again.
+    pub fn save_setup(&mut self, device: &str, lights: Vec<setup::SetupLight>, s: &mut Settings) -> Result<(), String> {
+        let d = self.devices.iter().find(|d| d.key == device).ok_or("This lighting device is not connected")?;
+        let known: Vec<u8> = all_lights(d, s).iter().map(|l| l.id).collect();
+        setup::save(s, device, &known, lights)?;
+        self.flash = None;
+        self.last = None;
+        Ok(())
+    }
+
+    /// Send colors if they changed since the last call (or `force`). A flashing light is
+    /// left alone, unless forced; the colors follow when the flash is over.
     pub fn apply(&mut self, setting: &LightingSetting, s: &Settings, force: bool) {
+        if force {
+            self.flash = None;
+        } else if self.flash.is_some() {
+            return;
+        }
         if !force && self.last.as_ref() == Some(setting) {
             return;
         }
@@ -216,7 +248,7 @@ impl Lighting {
                     colors.push((l.id, c));
                 }
             }
-            let ids: Vec<u8> = lights.iter().map(|l| l.id).collect();
+            let ids: Vec<u8> = all_lights(d, s).iter().map(|l| l.id).collect(); // hidden ones go dark
             let result = send(d, &colors, &ids, setting.brightness);
             if result.is_err() {
                 d.last_brightness = None; // resend it once the device answers again
@@ -228,46 +260,99 @@ impl Lighting {
         }
     }
 
-    /// Flash one light white so the user can find it, then restore.
-    pub fn identify(&mut self, device: &str, id: u8, s: &Settings) -> Result<()> {
+    /// Light up one light, white and alone on its device, so the user can find it. Returns
+    /// right away: the engine calls `end_flash` when `flash_until` has passed. A new flash
+    /// replaces the one before it.
+    pub fn identify(&mut self, device: &str, id: u8, s: &Settings, now: Instant) -> Result<()> {
         let d = self.devices.iter_mut().find(|d| d.key == device).ok_or_else(|| anyhow!("no such device"))?;
-        if d.hid.is_none() {
-            return Ok(());
+        let ids: Vec<u8> = all_lights(d, s).iter().map(|l| l.id).collect();
+        if !ids.contains(&id) {
+            return Err(anyhow!("no such light"));
         }
-        let ids: Vec<u8> = lights_of(d, s).iter().map(|l| l.id).collect();
-        for k in 0..6 {
-            let c = if k % 2 == 0 { (255, 255, 255) } else { (0, 0, 0) };
-            send(d, &[(id, c)], &ids, 100)?;
-            sleep(Duration::from_millis(250));
-        }
-        if let Some(last) = self.last.clone() {
-            self.apply(&last, s, true);
-        }
+        self.last = None; // the next apply puts the normal colors back, also after a failed send
+        send(d, &flash_colors(d.api, id, &ids), &ids, 100)?;
+        self.flash = Some(Flash { device: device.into(), id, until: now + FLASH });
         Ok(())
+    }
+
+    pub fn flash_until(&self) -> Option<Instant> {
+        self.flash.as_ref().map(|f| f.until)
+    }
+
+    /// Ends a flash that has lasted long enough; true means the normal colors are due.
+    pub fn end_flash(&mut self, now: Instant) -> bool {
+        let over = self.flash_until().is_some_and(|t| now >= t);
+        if over {
+            self.flash = None;
+        }
+        over
     }
 }
 
+/// The simulated m15 R6, or a model without a light map.
+fn simulated_device(unmapped: bool) -> Device {
+    let map = if unmapped { None } else { known_map(0x187C, 0x0550, "Alienware m15 R6") };
+    Device {
+        key: if unmapped { "187c:0551" } else { "187c:0550" }.into(),
+        name: "Lighting controller (simulated)".into(),
+        api: Api::V4,
+        mapped: map.is_some(),
+        base: map.unwrap_or_else(|| generic_map(Api::V4)),
+        hid: None,
+        feature_len: 0,
+        v6_ready: false,
+        errors: ErrorGate::default(),
+        last_brightness: None,
+    }
+}
+
+/// Keyboard zones first, left to right as placed in the light setup (else by id), then the
+/// other lights by id. Same as `lightOrder` in src/effects.ts; both are tested against
+/// tests/light-order.json.
+fn travel_order(devices: &[(&str, Vec<LightInfo>)]) -> Vec<String> {
+    let mut all: Vec<_> = devices
+        .iter()
+        .flat_map(|(key, lights)| lights.iter().map(move |l| (key, l)))
+        .filter(|(_, l)| !l.power && !l.steady)
+        .map(|(key, l)| (!l.keyboard, l.position.unwrap_or(u8::MAX), l.id, light_key(key, l.id)))
+        .collect();
+    all.sort();
+    all.into_iter().map(|(.., k)| k).collect()
+}
+
+/// White on one light, the others dark. v4 and v6 sends already clear every light without a
+/// color; on v5 each one is told to go dark.
+fn flash_colors(api: Api, id: u8, all_ids: &[u8]) -> Vec<(u8, Rgb)> {
+    let mut colors = vec![(id, (255, 255, 255))];
+    if api == Api::V5 {
+        colors.extend(all_ids.iter().filter(|&&i| i != id).map(|&i| (i, (0, 0, 0))));
+    }
+    colors
+}
+
+fn is_hidden(l: &LightInfo) -> bool {
+    l.role == Some(LightRole::None)
+}
+
+/// The lights in use.
 fn lights_of(d: &Device, s: &Settings) -> Vec<LightInfo> {
+    all_lights(d, s).into_iter().filter(|l| !is_hidden(l)).collect()
+}
+
+/// Every light, with the ones that turned out to light nothing.
+fn all_lights(d: &Device, s: &Settings) -> Vec<LightInfo> {
     let mut v = d.base.clone();
     if let Some(extra) = s.extra_lights.get(&d.key) {
         for &id in extra {
             if !v.iter().any(|l| l.id == id) {
-                v.push(LightInfo { id, name: format!("Light {}", id + 1), keyboard: false, power: false });
+                v.push(LightInfo { id, name: format!("Light {}", id + 1), keyboard: false, ..Default::default() });
             }
         }
     }
-    let is_power = |n: &str| n.to_lowercase().contains("power");
+    let needs_setup = setup::needs_setup(d.mapped, d.api, &d.key, s);
     for l in &mut v {
-        l.power = is_power(&l.name); // by the model's map, so renaming it changes nothing
-        if let Some(m) = s.light_meta.get(&light_key(&d.key, l.id)) {
-            if let Some(n) = m.name.as_ref().filter(|n| !n.trim().is_empty()) {
-                l.name = n.clone();
-                l.power |= is_power(n);
-            }
-            if let Some(k) = m.keyboard {
-                l.keyboard = k;
-            }
-        }
+        setup::resolve(l, s.light_meta.get(&light_key(&d.key, l.id)));
+        l.steady = setup::is_steady(l, d.mapped, d.api, needs_setup);
     }
     v.sort_by_key(|l| l.id);
     v
@@ -360,7 +445,7 @@ mod tests {
         use crate::settings::LightMeta;
         let l = Lighting::discover(true, "Alienware m15 R6");
         let mut s = Settings::default();
-        let name = |n: &str| LightMeta { name: Some(n.into()), keyboard: None };
+        let name = |n: &str| LightMeta { name: Some(n.into()), ..Default::default() };
         s.light_meta.insert("187c:0550/2".into(), name("Corner"));
         assert!(!l.order(&s).contains(&"187c:0550/2".to_string()), "renaming it doesn't make it animate");
         s.light_meta.insert("187c:0550/3".into(), name("My POWER light"));
@@ -403,6 +488,139 @@ mod tests {
         assert!(o[0].starts_with("187c:0550/"));
     }
 
+    fn simulator(unmapped: bool) -> Lighting {
+        Lighting { devices: vec![simulated_device(unmapped)], last: None, flash: None, simulated: true }
+    }
+
+    /// Finishes the setup of the simulated unmapped device: 0 power, 1 and 4 keyboard (4 on
+    /// the left), 2 unused, 3 head, 5 skipped, 6 and 7 back.
+    fn finish_setup(l: &mut Lighting, s: &mut Settings) {
+        use LightRole::*;
+        let roles = [Some(Power), Some(Keyboard), Some(None), Some(Head), Some(Keyboard), Option::None, Some(Back), Some(Back)];
+        let lights = roles
+            .into_iter()
+            .zip(0u8..)
+            .map(|(role, id)| setup::SetupLight { id, role, name: Option::None, position: (role == Some(Keyboard)).then_some(8 - id) })
+            .collect();
+        l.save_setup("187c:0551", lights, s).unwrap();
+    }
+
+    #[test]
+    fn order_matches_the_cases_shared_with_the_preview() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../../../tests/light-order.json")).unwrap();
+        for c in cases.as_array().unwrap() {
+            let devices: Vec<(&str, Vec<LightInfo>)> = c["devices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| {
+                    let light = |l: &serde_json::Value| LightInfo {
+                        id: l["id"].as_u64().unwrap() as u8,
+                        keyboard: l["keyboard"] == true,
+                        power: l["power"] == true,
+                        steady: l["steady"] == true,
+                        position: l["position"].as_u64().map(|p| p as u8),
+                        ..Default::default()
+                    };
+                    (d["key"].as_str().unwrap(), d["lights"].as_array().unwrap().iter().map(light).collect())
+                })
+                .collect();
+            let want: Vec<&str> = c["order"].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect();
+            assert_eq!(travel_order(&devices), want, "{}", c["name"]);
+        }
+    }
+
+    #[test]
+    fn no_effects_on_an_unmapped_device_until_setup_is_done() {
+        let mut l = simulator(true);
+        let mut s = Settings::default();
+        s.light_meta.insert("187c:0551/4".into(), crate::settings::LightMeta { keyboard: Some(true), ..Default::default() });
+        assert!(l.views(&s)[0].needs_setup);
+        assert!(l.order(&s).is_empty());
+        finish_setup(&mut l, &mut s);
+        assert!(!l.views(&s)[0].needs_setup);
+        let ids: Vec<String> = l.order(&s).iter().map(|k| k.rsplit('/').next().unwrap().to_string()).collect();
+        assert_eq!(ids, ["4", "1", "3", "6", "7"], "no power button (0), unused (2) or skipped light (5)");
+    }
+
+    #[test]
+    fn a_gated_effect_shows_the_static_colors() {
+        use crate::settings::{Effect, EffectKind};
+        let l = simulator(true);
+        let mut light = LightingSetting::default();
+        light.colors.insert("187c:0551/0".into(), "#ff0000".into());
+        for kind in [EffectKind::Breathing, EffectKind::Cycle, EffectKind::Morph, EffectKind::Wave] {
+            light.effect = Effect { kind, ..Default::default() };
+            let f = effects::frame(&light, &l.order(&Settings::default()), 700);
+            assert_eq!(f.colors, light.colors, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn unused_lights_are_hidden_but_can_be_set_up_again() {
+        let mut l = simulator(true);
+        let mut s = Settings::default();
+        finish_setup(&mut l, &mut s);
+        let v = &l.views(&s)[0];
+        assert_eq!(v.lights.len(), 7);
+        assert_eq!(v.hidden.iter().map(|l| l.id).collect::<Vec<_>>(), [2]);
+        assert!(l.identify("187c:0551", 2, &s, Instant::now()).is_ok());
+    }
+
+    #[test]
+    fn mapped_device_is_not_gated() {
+        let l = simulator(false);
+        let v = &l.views(&Settings::default())[0];
+        assert!(v.mapped && !v.needs_setup && v.hidden.is_empty());
+        assert!(v.lights.iter().all(|l| l.steady == l.power && l.role.is_none()));
+    }
+
+    #[test]
+    fn nothing_overwrites_a_flash_until_it_is_over() {
+        let mut l = simulator(true);
+        let s = Settings::default();
+        let colors = LightingSetting::default();
+        let t0 = Instant::now();
+        l.apply(&colors, &s, false);
+        l.identify("187c:0551", 3, &s, t0).unwrap();
+        assert_eq!(l.views(&s)[0].flashing, Some(3));
+        l.apply(&colors, &s, false);
+        assert_eq!(l.last, None, "held back");
+        assert!(!l.end_flash(t0 + FLASH / 2));
+        l.identify("187c:0551", 4, &s, t0 + FLASH / 2).unwrap();
+        assert!(!l.end_flash(t0 + FLASH), "a new flash starts over");
+        assert_eq!(l.views(&s)[0].flashing, Some(4));
+        assert!(l.end_flash(t0 + 2 * FLASH));
+        assert!(!l.end_flash(t0 + 2 * FLASH), "reported once");
+        l.apply(&colors, &s, false);
+        assert_eq!(l.last, Some(colors), "the same colors are sent again");
+    }
+
+    #[test]
+    fn quitting_ends_a_flash() {
+        let mut l = simulator(false);
+        let s = Settings::default();
+        l.identify("187c:0550", 3, &s, Instant::now()).unwrap();
+        l.apply(&LightingSetting::default(), &s, true);
+        assert!(l.flash_until().is_none() && l.last.is_some());
+    }
+
+    #[test]
+    fn unknown_lights_and_devices_are_refused() {
+        let mut l = simulator(false);
+        let mut s = Settings::default();
+        assert!(l.identify("187c:0550", 99, &s, Instant::now()).is_err());
+        assert!(l.identify("nope", 0, &s, Instant::now()).is_err());
+        assert!(l.save_setup("nope", Vec::new(), &mut s).is_err());
+        assert_eq!(s, Settings::default());
+    }
+
+    #[test]
+    fn v5_flash_tells_the_other_zones_to_go_dark() {
+        assert_eq!(flash_colors(Api::V4, 1, &[0, 1]), [(1, (255, 255, 255))]);
+        assert_eq!(flash_colors(Api::V5, 1, &[0, 1]), [(1, (255, 255, 255)), (0, (0, 0, 0))]);
+    }
+
     #[test]
     fn next_brightness_steps() {
         assert_eq!(next_brightness(0), 50);
@@ -429,7 +647,7 @@ mod tests {
     fn m15_r6_gets_named_map_and_user_names_win() {
         let l = Lighting::discover(true, "Alienware m15 R6");
         let mut s = Settings::default();
-        s.light_meta.insert("187c:0550/3".into(), crate::settings::LightMeta { name: Some("Logo".into()), keyboard: None });
+        s.light_meta.insert("187c:0550/3".into(), crate::settings::LightMeta { name: Some("Logo".into()), ..Default::default() });
         let v = l.views(&s);
         assert_eq!(v[0].lights.len(), 8);
         assert_eq!(v[0].lights.iter().filter(|l| l.keyboard).count(), 4);

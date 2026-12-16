@@ -58,6 +58,10 @@ fn identify_light(e: State<EngineHandle>, device: String, id: u8) -> R {
     e.send(Cmd::Identify(device, id))
 }
 #[tauri::command]
+fn save_light_setup(e: State<EngineHandle>, device: String, lights: Vec<lighting::setup::SetupLight>) -> R {
+    e.send(Cmd::SaveLightSetup(device, lights))
+}
+#[tauri::command]
 fn set_game_profile(e: State<EngineHandle>, id: String, profile: GameProfile) -> R {
     e.send(Cmd::SetGameProfile(id, profile))
 }
@@ -190,6 +194,7 @@ pub fn run() {
             set_light_meta,
             add_light,
             identify_light,
+            save_light_setup,
             set_game_profile,
             add_game,
             record_key,

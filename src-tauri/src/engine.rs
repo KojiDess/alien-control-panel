@@ -3,7 +3,7 @@
 
 use crate::activity;
 use crate::games::{self, Game};
-use crate::lighting::{DeviceView, Lighting};
+use crate::lighting::{setup::{self, SetupLight}, DeviceView, Lighting};
 use crate::settings::{fan_map, FanSetting, GameProfile, LightMeta, LightingSetting, ManualGame, Settings, Store, ALL_GAMES, Boost};
 use crate::system::{autostart, killswitch::KillSwitch, turbo::Turbo};
 use crate::thermal::controller::{Controller, FanState, SensorState};
@@ -25,6 +25,7 @@ pub enum Cmd {
     SetLightMeta(String, LightMeta),
     AddLight(String, u8),
     Identify(String, u8),
+    SaveLightSetup(String, Vec<SetupLight>),
     SetGameProfile(String, GameProfile),
     AddGame(String),
     HideGame(String, bool),
@@ -404,12 +405,17 @@ impl Engine {
             // While an effect plays, frames run on their own fixed deadline, so a stream of
             // commands (every keystroke comes through here) can't stall the animation.
             let light = self.active().light;
-            let animating = crate::lighting::effects::animated(&light);
+            if self.lighting.end_flash(Instant::now()) {
+                self.show(&light);
+                self.publish(&snap, &on_tick);
+            }
+            let flash = self.lighting.flash_until();
+            let animating = flash.is_none() && crate::lighting::effects::animated(&light) && !self.lighting.order(&self.settings).is_empty();
             if animating && Instant::now() >= next_frame {
                 self.show(&light);
                 next_frame = Instant::now() + FRAME;
             }
-            let deadline = if animating { next.min(next_frame) } else { next };
+            let deadline = if animating { next.min(next_frame) } else { flash.map_or(next, |t| next.min(t)) };
             match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok((Cmd::KeyPressed(vk), _)) => {
                     // Every key on the machine comes through here: only publish on a change.
@@ -436,7 +442,7 @@ impl Engine {
                 Err(RecvTimeoutError::Timeout) => {}
             }
             if Instant::now() < next {
-                continue; // woke for an animation frame: drawn at the top of the loop
+                continue; // woke for an animation frame or the end of a flash: see the top of the loop
             }
             next = Instant::now() + Duration::from_secs(1);
             if self.recording_since.is_some() && !recording_live(self.recording_since, Instant::now()) {
@@ -568,6 +574,7 @@ impl Engine {
                 self.show(&light);
             }
             Cmd::SetLightMeta(key, meta) => {
+                let meta = setup::edit_meta(self.settings.light_meta.get(&key), meta);
                 self.settings.light_meta.insert(key, meta);
                 self.save();
             }
@@ -579,7 +586,14 @@ impl Engine {
                 self.save();
             }
             Cmd::Identify(dev, id) => {
-                self.lighting.identify(&dev, id, &self.settings).map_err(|e| e.to_string())?;
+                self.lighting.identify(&dev, id, &self.settings, Instant::now()).map_err(|e| e.to_string())?;
+            }
+            Cmd::SaveLightSetup(dev, lights) => {
+                self.lighting.save_setup(&dev, lights, &mut self.settings)?;
+                self.save();
+                let light = self.active().light;
+                self.show(&light);
+                activity::push(format!("Light setup saved for {dev}"));
             }
             Cmd::SetGameProfile(id, p) => {
                 self.settings.games.insert(id, p);
