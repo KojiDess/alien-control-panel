@@ -30,7 +30,7 @@ After the setup, **Copy light list** copies the model name, the device ID, the A
 
 Download the installer from Releases and run it. Alien Panel asks for administrator rights at launch, because the fan interface and the AWCC services need them. It lives in the tray; quitting from the tray hands the fans back to the BIOS.
 
-Settings are stored in `%APPDATA%\Alien Control Panel\settings.json`.
+Settings are stored in `%APPDATA%\Alien Control Panel\settings.json`. Entries the app can't read are skipped and the rest is kept; the original file is saved next to it as `settings.json.bad-…` (the newest five are kept).
 
 ## Updates
 

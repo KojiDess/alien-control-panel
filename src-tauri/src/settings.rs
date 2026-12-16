@@ -5,6 +5,8 @@
 //! profile are layered on top. Each overrides only the parts it sets (thermal preset or fans,
 //! lighting, turbo); anything left unset falls through to the layer below.
 
+mod repair;
+
 use crate::shortcuts::{Chord, Theme};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -158,7 +160,8 @@ pub enum LightRole {
 pub struct LightMeta {
     pub name: Option<String>,
     pub keyboard: Option<bool>,
-    /// Wins over the model's light map, the name and `keyboard`.
+    /// Wins over the model's light map, the name and `keyboard`, except that a power button
+    /// by map or name stays one (see `lighting::setup::resolve`).
     pub role: Option<LightRole>,
     /// Keyboard zones: place from the left, 0 first.
     pub position: Option<u8>,
@@ -271,14 +274,26 @@ impl Store {
     }
 
     pub fn load(&self) -> Settings {
-        match std::fs::read_to_string(&self.path) {
-            Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
-                crate::activity::push(format!("Settings file was unreadable ({e}); starting fresh"));
-                let _ = std::fs::copy(&self.path, self.path.with_extension("json.bad"));
-                Settings::default()
-            }),
-            Err(_) => Settings::default(),
+        let (settings, problem) = match std::fs::read(&self.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Settings::default(),
+            Err(e) => (Settings::default(), format!("Settings file was unreadable ({e}); starting fresh")),
+            Ok(json) => match repair::parse(&json) {
+                Ok((s, skipped)) if skipped.is_empty() => return s,
+                Ok((s, skipped)) => {
+                    let more = if skipped.len() > 3 { ", …" } else { "" };
+                    let first = skipped.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+                    (s, format!("Skipped {} unreadable settings ({first}{more}), kept the rest", skipped.len()))
+                }
+                Err(e) => (Settings::default(), format!("Settings file was unreadable ({e}); starting fresh")),
+            },
+        };
+        if repair::back_up(&self.path) {
+            crate::activity::push(format!("{problem}. The original is kept next to it"));
+            self.save(&settings); // or the next launch would find the same problem
+        } else {
+            crate::activity::push(format!("{problem}. The original couldn't be backed up"));
         }
+        settings
     }
 
     pub fn save(&self, s: &Settings) {
