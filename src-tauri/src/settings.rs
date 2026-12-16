@@ -5,6 +5,7 @@
 //! profile are layered on top. Each overrides only the parts it sets (thermal preset or fans,
 //! lighting, turbo); anything left unset falls through to the layer below.
 
+use crate::shortcuts::{Chord, Theme};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -181,7 +182,15 @@ pub struct Settings {
     pub start_with_windows: bool,
     /// Virtual key that steps the lighting brightness (F18 = Fn+F7 on Alienware laptops).
     pub brightness_key: u16,
+    /// Shortcut action id (see `shortcuts::Action`) → key combination
+    pub shortcuts: BTreeMap<String, Chord>,
+    pub themes: Vec<Theme>,
+    /// Brightness from before the lights were turned off, per profile ("desktop" or game key)
+    pub lit_before: BTreeMap<String, u8>,
 }
+
+/// F18, what Fn+F7 sends on Alienware laptops.
+pub const FN_F7: u16 = 0x81;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -196,7 +205,10 @@ impl Default for Settings {
             kill_awcc: false,
             close_to_tray: true,
             start_with_windows: false,
-            brightness_key: 0x81,
+            brightness_key: FN_F7,
+            shortcuts: BTreeMap::new(),
+            themes: Vec::new(),
+            lit_before: BTreeMap::new(),
         }
     }
 }
@@ -251,6 +263,11 @@ impl Store {
     pub fn new(simulated: bool) -> Self {
         let name = if simulated { "settings.simulated.json" } else { "settings.json" };
         Self { path: data_dir().join(name) }
+    }
+
+    #[cfg(test)]
+    pub fn at(path: PathBuf) -> Self {
+        Self { path }
     }
 
     pub fn load(&self) -> Settings {

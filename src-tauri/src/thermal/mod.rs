@@ -27,6 +27,7 @@ pub const OP_SET_BOOST: u8 = 0x02;
 pub const GS_TOGGLE: u8 = 0x01;
 pub const GS_STATUS: u8 = 0x02;
 pub const PROFILE_CUSTOM: u8 = 0x00;
+pub const PROFILE_GMODE: u8 = 0xAB;
 
 pub fn pack(op: u8, a1: u8, a2: u8, a3: u8) -> u32 {
     op as u32 | (a1 as u32) << 8 | (a2 as u32) << 16 | (a3 as u32) << 24
