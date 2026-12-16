@@ -6,11 +6,13 @@
 //! fan is manual we hold the Custom thermal profile (the only one where boost is reliable),
 //! put back anything that overrides us, and force 100 % at the failsafe temperature.
 
+use super::journal::{Before, Journal};
 use super::*;
 use crate::activity;
 use crate::settings::{FanMode, FanSetting};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
 pub const FAILSAFE_ON: u32 = 95;
 pub const FAILSAFE_OFF: u32 = 85;
@@ -61,8 +63,28 @@ enum Hold {
     GMode,
 }
 
-/// Ticks in a row that may find G-Mode off before we stop turning it back on.
-const GMODE_RETRIES: u8 = 3;
+/// The BIOS or AWCC may switch G-Mode on the same key press as we do: a change this shortly
+/// before our key event is that press.
+const SAME_PRESS: Duration = Duration::from_secs(2);
+/// After our "off" press, keep G-Mode off this long, in case the BIOS reacts to the key later.
+const OFF_CHECK: Duration = Duration::from_secs(4);
+/// How long a held G-Mode may keep dropping out before we give up on it.
+const GMODE_PATIENCE: Duration = Duration::from_secs(3);
+/// Time for the firmware to act on a toggle before we judge it. Less than a tick.
+const GMODE_SETTLE: Duration = Duration::from_millis(900);
+
+/// G-Mode changed and it wasn't us: how things were before.
+struct GmodeChange {
+    at: Instant,
+    gmode: Option<u32>,
+    profile: Option<u8>,
+}
+
+/// G-Mode was just turned off by its shortcut and has to stay off, on this preset.
+struct OffCheck {
+    until: Instant,
+    profile: Option<u8>,
+}
 
 pub struct Controller {
     pub fans: Vec<FanState>,
@@ -75,9 +97,22 @@ pub struct Controller {
     /// (never over the failsafe) until the shortcut is pressed again.
     pub gmode_held: bool,
     hold: Hold,
-    gmode_misses: u8,
-    /// The shortcut turned off a G-Mode that was on before us: put it back at quit.
-    gmode_was_on: bool,
+    /// Time of the current tick or press
+    now: Instant,
+    gmode_change: Option<GmodeChange>,
+    off_check: Option<OffCheck>,
+    /// When we last toggled G-Mode
+    gmode_tried: Option<Instant>,
+    /// Held, but found off since then
+    gmode_lost: Option<Instant>,
+    /// Turning G-Mode off failed and is being retried (logged once)
+    gmode_stuck: bool,
+    /// G-Mode was on at launch: the only case where quitting may turn it on
+    gmode_at_launch: bool,
+    /// The shortcut turned off a G-Mode we weren't holding
+    gmode_turned_off: bool,
+    journal: Box<dyn Journal>,
+    journaled: bool,
     /// The user's own preset and G-Mode, from before we held anything.
     saved_profile: Option<u8>,
     saved_gmode: Option<u32>,
@@ -101,7 +136,24 @@ pub fn curve_value(points: &[(i32, u8)], temp: f64) -> f64 {
 }
 
 impl Controller {
+    #[cfg(test)]
     pub fn new(dev: &mut dyn ThermalBackend, inv: &Inventory) -> Self {
+        Self::with_journal(dev, inv, Box::new(super::journal::NoJournal))
+    }
+
+    pub fn with_journal(dev: &mut dyn ThermalBackend, inv: &Inventory, mut journal: Box<dyn Journal>) -> Self {
+        let crashed = journal.read();
+        let journaled = crashed.is_some_and(|b| match restore(dev, inv, b) {
+            Ok(()) => {
+                journal.remove();
+                activity::push("Previous session didn't clean up: restored G-Mode and the thermal preset");
+                false
+            }
+            Err(e) => {
+                activity::push(format!("Previous session didn't clean up, and G-Mode couldn't be restored: {e}"));
+                true // the next launch tries again
+            }
+        });
         let fans = inv
             .fans
             .iter()
@@ -133,8 +185,16 @@ impl Controller {
             failsafe: false,
             gmode_held: false,
             hold: Hold::None,
-            gmode_misses: 0,
-            gmode_was_on: false,
+            now: Instant::now(),
+            gmode_change: None,
+            off_check: None,
+            gmode_tried: None,
+            gmode_lost: None,
+            gmode_stuck: false,
+            gmode_at_launch: crashed.map_or(gmode == Some(1), |b| b.gmode),
+            gmode_turned_off: false,
+            journal,
+            journaled,
             saved_profile: None,
             saved_gmode: None,
         }
@@ -163,51 +223,117 @@ impl Controller {
         self.hold != Hold::None
     }
 
-    fn remember(&mut self) {
+    fn remember(&mut self, profile: Option<u8>, gmode: Option<u32>) {
         if self.saved_profile.is_none() {
-            self.saved_profile = Some(self.profile.unwrap_or(PROFILE_CUSTOM));
-            self.saved_gmode = self.gmode;
+            self.saved_profile = Some(profile.unwrap_or(PROFILE_CUSTOM));
+            self.saved_gmode = gmode;
+        }
+    }
+
+    /// The user's preset became `id` by our doing: whatever we may put back later is that one.
+    fn note_profile(&mut self, id: u8) {
+        if let Some(s) = self.saved_profile.as_mut() {
+            *s = id;
+        }
+        if let Some(c) = self.gmode_change.as_mut() {
+            c.profile = Some(id);
+        }
+        if let Some(c) = self.off_check.as_mut() {
+            c.profile = Some(id);
+        }
+        if self.journaled {
+            self.write_journal(id);
+        }
+    }
+
+    fn write_journal(&mut self, profile: u8) {
+        let gmode = if self.saved_profile.is_some() { self.saved_gmode == Some(1) } else { self.gmode_at_launch };
+        match self.journal.write(Before { profile, gmode }) {
+            Ok(()) => self.journaled = true,
+            Err(e) => activity::push(format!("Couldn't note the settings to restore after a crash: {e}")),
         }
     }
 
     /// The firmware only offers a toggle, so look first: whatever else reacts to the G-Mode
-    /// key may have switched it already.
+    /// key may have switched it already. Without an answer, leave it alone.
     fn set_gmode(&mut self, dev: &mut dyn ThermalBackend, on: bool) -> Result<()> {
         let want = on as u32;
-        if dev.game_shift(GS_STATUS).ok() != Some(want) {
+        if dev.game_shift(GS_STATUS)? != want {
             dev.game_shift(GS_TOGGLE)?;
+            self.gmode_tried = Some(self.now);
         }
         self.gmode = Some(want);
         Ok(())
     }
 
+    /// The last toggle has had time to show.
+    fn settled(&self) -> bool {
+        self.gmode_tried.is_none_or(|t| self.now.saturating_duration_since(t) >= GMODE_SETTLE)
+    }
+
     /// The G-Mode shortcut. Takes effect on the next tick, which the caller runs right away.
     pub fn press_gmode(&mut self, dev: &mut dyn ThermalBackend) {
+        self.press_gmode_at(dev, Instant::now());
+    }
+
+    fn press_gmode_at(&mut self, dev: &mut dyn ThermalBackend, now: Instant) {
+        self.now = now;
+        // What the user saw when they pressed the key
+        let (gmode, profile) = match self.gmode_change.take() {
+            Some(c) if now.saturating_duration_since(c.at) < SAME_PRESS => (c.gmode, c.profile),
+            _ => (self.gmode, self.profile),
+        };
         if self.gmode.is_none() {
             activity::push("This machine has no G-Mode, so its shortcut does nothing");
         } else if self.gmode_held {
             self.gmode_held = false;
-        } else if self.gmode == Some(1) {
+            self.off_check = Some(OffCheck { until: now + OFF_CHECK, profile: self.saved_profile });
+        } else if gmode == Some(1) {
             match self.set_gmode(dev, false) {
                 Ok(()) => {
-                    self.gmode_was_on = true;
+                    self.gmode_turned_off = true;
+                    self.off_check = Some(OffCheck { until: now + OFF_CHECK, profile });
                     activity::push("G-Mode off");
                 }
                 Err(e) => activity::push(format!("Couldn't turn G-Mode off: {e}")),
             }
         } else {
-            // Before the next reading: the BIOS may be reacting to the same key
-            self.remember();
+            self.remember(profile, gmode);
             self.gmode_held = true;
-            self.gmode_misses = 0;
+            self.off_check = None;
             if self.failsafe {
                 activity::push("G-Mode starts once the failsafe clears");
             }
         }
     }
 
+    /// Read G-Mode, noticing changes that weren't ours. `profile` is the preset before this tick.
+    fn watch_gmode(&mut self, dev: &mut dyn ThermalBackend, profile: Option<u8>) {
+        if self.off_check.as_ref().is_some_and(|c| self.now >= c.until) {
+            self.off_check = None;
+        }
+        // Not while we hold Custom: there G-Mode is turned off once, never fought every second
+        let look = if self.off_check.is_some() { self.settled() } else { !self.in_control() };
+        if self.gmode.is_none() || !look {
+            return;
+        }
+        let Ok(v) = dev.game_shift(GS_STATUS) else { return };
+        if self.gmode != Some(v) && self.hold == Hold::None && self.off_check.is_none() {
+            self.gmode_change = Some(GmodeChange { at: self.now, gmode: self.gmode, profile });
+        }
+        self.gmode = Some(v);
+        let Some(keep) = self.off_check.as_ref().map(|c| c.profile) else { return };
+        // While we still hold G-Mode, releasing it is what turns it off
+        if v == 1 && self.hold != Hold::GMode && self.set_gmode(dev, false).is_ok() {
+            activity::push("G-Mode came back on by itself after its shortcut, turned it off");
+            if let (Hold::None, Some(p)) = (self.hold, keep) {
+                self.put_profile(dev, p);
+            }
+        }
+    }
+
     fn take_control(&mut self, dev: &mut dyn ThermalBackend) {
-        self.remember();
+        self.remember(self.profile, self.gmode);
         if self.hold != Hold::Custom {
             self.hold = Hold::Custom;
             activity::push(format!(
@@ -232,31 +358,29 @@ impl Controller {
                 self.put_profile(dev, p);
             }
             self.hold = Hold::GMode;
-            self.gmode_misses = 0;
+            self.gmode_lost = None;
+            self.write_journal(self.saved_profile.unwrap_or(PROFILE_CUSTOM));
             match self.set_gmode(dev, true) {
                 Ok(()) => activity::push("G-Mode on, until its shortcut is pressed again"),
-                Err(e) => {
-                    self.gmode_held = false;
-                    activity::push(format!("Couldn't turn G-Mode on: {e}"));
-                }
+                Err(_) => self.gmode_lost = Some(self.now),
             }
         } else if self.gmode == Some(1) {
-            self.gmode_misses = 0;
+            self.gmode_lost = None;
         } else {
-            self.gmode_misses += 1;
-            if self.gmode_misses > GMODE_RETRIES || self.set_gmode(dev, true).is_err() {
+            // By the clock: ticks also run on every change in the UI
+            let since = *self.gmode_lost.get_or_insert(self.now);
+            if self.now.saturating_duration_since(since) >= GMODE_PATIENCE {
                 self.gmode_held = false;
                 activity::push("G-Mode doesn't stay on, going back to the earlier settings");
+            } else if self.settled() {
+                let _ = self.set_gmode(dev, true);
             }
         }
     }
 
     fn drop_boosts(&mut self, dev: &mut dyn ThermalBackend) {
         for f in &mut self.fans {
-            if f.written.is_some_and(|w| w != 0) {
-                let _ = dev.control(OP_SET_BOOST, f.id, 0);
-            }
-            f.written = None;
+            drop_boost(dev, f);
         }
     }
 
@@ -267,21 +391,37 @@ impl Controller {
         self.profile = Some(p);
     }
 
-    /// Hand the fans back to the BIOS: boost 0, original profile and G-Mode.
+    /// Hand the fans back to the BIOS: boost 0, original profile and G-Mode. If G-Mode can't be
+    /// turned off, everything stays noted and the next tick tries again.
     pub fn release(&mut self, dev: &mut dyn ThermalBackend) {
         self.drop_boosts(dev);
-        if let Some(p) = self.saved_profile.take() {
-            let gmode = self.saved_gmode.take();
+        if let Some(p) = self.saved_profile {
+            let on = self.saved_gmode == Some(1);
+            let was_held = self.hold == Hold::GMode;
             // G-Mode first: leaving it may change the preset
-            if self.hold == Hold::GMode && gmode != Some(1) {
-                match self.set_gmode(dev, false) {
-                    Ok(()) => activity::push("G-Mode off"),
-                    Err(e) => activity::push(format!("Couldn't turn G-Mode off: {e}")),
+            if !on && (was_held || self.gmode == Some(1)) {
+                if let Err(e) = self.set_gmode(dev, false) {
+                    if !std::mem::replace(&mut self.gmode_stuck, true) {
+                        activity::push(format!("Couldn't turn G-Mode off, trying again: {e}"));
+                    }
+                    return;
+                }
+                if was_held {
+                    activity::push("G-Mode off");
                 }
             }
             self.put_profile(dev, p);
-            if gmode == Some(1) && self.gmode != Some(1) {
-                let _ = self.set_gmode(dev, true);
+            if on && self.gmode != Some(1) {
+                self.off_check = None;
+                if let Err(e) = self.set_gmode(dev, true) {
+                    activity::push(format!("Couldn't turn G-Mode back on: {e}"));
+                }
+            }
+            self.saved_profile = None;
+            self.saved_gmode = None;
+            self.gmode_stuck = false;
+            if std::mem::take(&mut self.journaled) {
+                self.journal.remove();
             }
             activity::push(format!("Gave the fans back to the BIOS ({})", profile_name(p)));
         }
@@ -291,8 +431,17 @@ impl Controller {
     /// Quit or update: leave the machine as it was before Alien Panel.
     pub fn shutdown(&mut self, dev: &mut dyn ThermalBackend) {
         self.gmode_held = false;
-        self.release(dev);
-        if std::mem::take(&mut self.gmode_was_on) {
+        if !self.gmode_at_launch {
+            self.saved_gmode = self.saved_gmode.map(|_| 0);
+        }
+        // There is no next tick. If G-Mode stays stuck, its journal is left for the next launch
+        for _ in 0..3 {
+            self.release(dev);
+            if !self.holding() {
+                break;
+            }
+        }
+        if self.gmode_at_launch && self.gmode_turned_off {
             let _ = self.set_gmode(dev, true);
         }
     }
@@ -306,6 +455,7 @@ impl Controller {
         }
         dev.control(OP_ACTIVATE_PROFILE, id, 0)?;
         self.profile = Some(id);
+        self.note_profile(id);
         activity::push(format!("Thermal profile set to {}", profile_name(id)));
         Ok(())
     }
@@ -319,20 +469,26 @@ impl Controller {
             dev.control(OP_ACTIVATE_PROFILE, id, 0)?;
             self.profile = Some(id);
         }
+        self.note_profile(id);
         Ok(())
     }
 
     /// Put a preset back after a game. If we hold Custom or G-Mode right now, it becomes the preset
     /// handed back when the fans return to the BIOS.
     pub fn restore_profile(&mut self, dev: &mut dyn ThermalBackend, id: u8) {
-        if let Some(s) = self.saved_profile.as_mut() {
-            *s = id;
-        } else if self.profile != Some(id) && dev.control(OP_ACTIVATE_PROFILE, id, 0).is_ok() {
+        if self.saved_profile.is_none() && self.profile != Some(id) && dev.control(OP_ACTIVATE_PROFILE, id, 0).is_ok() {
             self.profile = Some(id);
         }
+        self.note_profile(id);
     }
 
+    /// Once a second, and after a change that should show at once.
     pub fn tick(&mut self, dev: &mut dyn ThermalBackend, settings: &HashMap<u8, FanSetting>) {
+        self.tick_at(dev, settings, Instant::now());
+    }
+
+    fn tick_at(&mut self, dev: &mut dyn ThermalBackend, settings: &HashMap<u8, FanSetting>, now: Instant) {
+        self.now = now;
         for s in &mut self.sensors {
             if let Ok(c) = dev.info(OP_TEMP, s.id) {
                 s.celsius = c;
@@ -346,14 +502,11 @@ impl Controller {
             self.failsafe = false;
             activity::push("Failsafe cleared");
         }
+        let before = self.profile;
         if let Ok(p) = dev.info(OP_CUR_PROFILE, 0) {
             self.profile = Some((p & 0xFF) as u8);
         }
-
-        // Not while we hold Custom: there G-Mode is turned off once, never fought every second
-        if self.gmode.is_some() && !self.in_control() {
-            self.gmode = dev.game_shift(GS_STATUS).ok().or(self.gmode);
-        }
+        self.watch_gmode(dev, before);
 
         if self.gmode_held && !self.failsafe {
             self.hold_gmode(dev); // may give up
@@ -379,12 +532,34 @@ impl Controller {
     }
 }
 
+/// Put back what a crashed session left. Fails if G-Mode can't be read or switched.
+fn restore(dev: &mut dyn ThermalBackend, inv: &Inventory, b: Before) -> Result<()> {
+    for &id in &inv.fans {
+        let _ = dev.control(OP_SET_BOOST, id, 0);
+    }
+    let gmode = dev.game_shift(GS_STATUS).and_then(|v| if v != b.gmode as u32 { dev.game_shift(GS_TOGGLE) } else { Ok(v) });
+    if dev.info(OP_CUR_PROFILE, 0).ok().map(|p| (p & 0xFF) as u8) != Some(b.profile) {
+        dev.control(OP_ACTIVATE_PROFILE, b.profile, 0)?;
+    }
+    gmode.map(|_| ())
+}
+
+/// Take our boost off a fan the BIOS runs again. Tried again later if it fails.
+fn drop_boost(dev: &mut dyn ThermalBackend, f: &mut FanState) {
+    if f.written.is_some_and(|w| w == 0) || f.written.is_some() && dev.control(OP_SET_BOOST, f.id, 0).is_ok() {
+        f.written = None;
+    }
+}
+
 fn control_fan(dev: &mut dyn ThermalBackend, f: &mut FanState, s: &FanSetting, temp: Option<u32>, failsafe: bool) {
     if let Ok(r) = dev.info(OP_RPM, f.id) {
         f.rpm = r;
     }
-    let actual = dev.info(OP_GET_BOOST, f.id).ok().map(|b| b as u8).or(f.written);
     let mode = if failsafe { FanMode::Fixed } else { s.mode };
+    if mode == FanMode::Bios {
+        drop_boost(dev, f);
+    }
+    let actual = dev.info(OP_GET_BOOST, f.id).ok().map(|b| b as u8).or(f.written);
 
     let push_hist = |f: &mut FanState| {
         f.history.push_back((f.rpm, f.goal));
@@ -539,11 +714,16 @@ mod tests {
         no_gmode: bool,
         /// Accepts the G-Mode toggle but ignores it
         deaf: bool,
+        /// Can't say whether G-Mode is on
+        mute: bool,
     }
 
     impl ThermalBackend for Rig {
         fn call(&mut self, method: &str, arg: u32) -> Result<u32> {
             if method == GAME_SHIFT_STATUS && self.no_gmode {
+                return Ok(0xFFFF_FFFF);
+            }
+            if method == GAME_SHIFT_STATUS && self.mute && arg == GS_STATUS as u32 {
                 return Ok(0xFFFF_FFFF);
             }
             if method == GAME_SHIFT_STATUS && self.deaf && arg == GS_TOGGLE as u32 {
@@ -557,7 +737,7 @@ mod tests {
     }
 
     fn rig() -> (Rig, Controller) {
-        let mut dev = Rig { sim: SimBackend::new(), temp: Some(60), no_gmode: false, deaf: false };
+        let mut dev = Rig { sim: SimBackend::new(), temp: Some(60), no_gmode: false, deaf: false, mute: false };
         let inv = discover(&mut dev).unwrap();
         let c = Controller::new(&mut dev, &inv);
         (dev, c)
@@ -675,30 +855,234 @@ mod tests {
 
     #[test]
     fn gmode_turned_off_by_something_else_comes_back() {
-        let (mut dev, mut c) = rig();
-        c.press_gmode(&mut dev);
-        c.tick(&mut dev, &HashMap::new());
-        dev.game_shift(GS_TOGGLE).unwrap();
-        c.tick(&mut dev, &HashMap::new());
-        assert_eq!(machine(&mut dev).0, 1);
+        let ((mut dev, mut c), t) = (rig(), Instant::now());
+        c.press_gmode_at(&mut dev, t);
+        c.tick_at(&mut dev, &HashMap::new(), t);
+        for s in [60, 120] {
+            dev.game_shift(GS_TOGGLE).unwrap();
+            c.tick_at(&mut dev, &HashMap::new(), t + Duration::from_secs(s));
+            assert_eq!(machine(&mut dev).0, 1);
+            c.tick_at(&mut dev, &HashMap::new(), t + Duration::from_secs(s + 1));
+        }
     }
 
     #[test]
     fn firmware_that_ignores_gmode_gives_the_fans_back() {
-        let (mut dev, mut c) = rig();
+        let ((mut dev, mut c), t) = (rig(), Instant::now());
         dev.deaf = true;
         let s = HashMap::from([(0x32, fixed(80))]);
-        c.press_gmode(&mut dev);
-        for _ in 0..6 {
-            c.tick(&mut dev, &s);
+        c.press_gmode_at(&mut dev, t);
+        for _ in 0..20 {
+            c.tick_at(&mut dev, &s, t); // a slider being dragged: not a second has passed
+        }
+        assert!(c.gmode_held, "only time counts, not ticks");
+        for k in 1..=6 {
+            c.tick_at(&mut dev, &s, t + Duration::from_secs(k));
         }
         assert!(!c.gmode_held && c.in_control());
         assert_eq!(machine(&mut dev).1, PROFILE_CUSTOM);
     }
 
+    const S: Duration = Duration::from_secs(1);
+
+    fn toggle(dev: &mut Rig) {
+        dev.game_shift(GS_TOGGLE).unwrap();
+    }
+
+    #[test]
+    fn quitting_never_turns_on_a_gmode_that_was_off_at_launch() {
+        let ((mut dev, mut c), t) = (rig(), Instant::now());
+        let none = HashMap::new();
+        toggle(&mut dev); // the laptop's own key
+        c.tick_at(&mut dev, &none, t);
+        c.press_gmode_at(&mut dev, t + 10 * S);
+        c.tick_at(&mut dev, &none, t + 10 * S);
+        assert_eq!(machine(&mut dev).0, 0);
+        c.shutdown(&mut dev);
+        assert_eq!(machine(&mut dev), (0, 0xA0, 0));
+
+        // the same with manual fans, which turned it off
+        let ((mut dev, mut c), t) = (rig(), Instant::now());
+        toggle(&mut dev);
+        c.tick_at(&mut dev, &none, t);
+        c.tick_at(&mut dev, &HashMap::from([(0x32, fixed(80))]), t + 10 * S);
+        c.shutdown(&mut dev);
+        assert_eq!(machine(&mut dev), (0, 0xA0, 0));
+    }
+
+    #[test]
+    fn a_bios_toggle_seen_before_our_press_is_the_same_press() {
+        let ((mut dev, mut c), t) = (rig(), Instant::now());
+        let none = HashMap::new();
+        c.tick_at(&mut dev, &none, t);
+        // on: the BIOS is first and a tick sees it, preset included
+        toggle(&mut dev);
+        dev.control(OP_ACTIVATE_PROFILE, PROFILE_GMODE, 0).unwrap();
+        c.tick_at(&mut dev, &none, t + S);
+        c.press_gmode_at(&mut dev, t + S + S / 2);
+        c.tick_at(&mut dev, &none, t + S + S / 2);
+        assert!(c.gmode_held);
+        assert_eq!(machine(&mut dev).0, 1);
+        // off, the same way round
+        toggle(&mut dev);
+        c.tick_at(&mut dev, &none, t + 10 * S);
+        c.press_gmode_at(&mut dev, t + 10 * S + S / 2);
+        c.tick_at(&mut dev, &none, t + 10 * S + S / 2);
+        assert_eq!(machine(&mut dev), (0, 0xA0, 0));
+        // a G-Mode that has been on for a while is turned off by a press
+        toggle(&mut dev);
+        c.tick_at(&mut dev, &none, t + 20 * S);
+        c.press_gmode_at(&mut dev, t + 30 * S);
+        c.tick_at(&mut dev, &none, t + 30 * S);
+        assert!(!c.gmode_held);
+        assert_eq!(machine(&mut dev).0, 0);
+    }
+
+    #[test]
+    fn a_bios_toggle_after_our_off_press_is_undone() {
+        for fans in [HashMap::new(), HashMap::from([(0x32, fixed(80))])] {
+            let ((mut dev, mut c), t) = (rig(), Instant::now());
+            c.press_gmode_at(&mut dev, t);
+            c.tick_at(&mut dev, &fans, t);
+            c.tick_at(&mut dev, &fans, t + 10 * S);
+            c.press_gmode_at(&mut dev, t + 20 * S);
+            c.tick_at(&mut dev, &fans, t + 20 * S);
+            let off = machine(&mut dev);
+            toggle(&mut dev);
+            dev.control(OP_ACTIVATE_PROFILE, PROFILE_GMODE, 0).unwrap();
+            c.tick_at(&mut dev, &fans, t + 20 * S + S / 10); // too soon to judge
+            c.tick_at(&mut dev, &fans, t + 21 * S);
+            c.tick_at(&mut dev, &fans, t + 22 * S);
+            assert_eq!((machine(&mut dev).0, machine(&mut dev).1), (0, off.1));
+            // long after, it is someone else's doing and stays
+            if fans.is_empty() {
+                toggle(&mut dev);
+                c.tick_at(&mut dev, &fans, t + 40 * S);
+                c.tick_at(&mut dev, &fans, t + 41 * S);
+                assert_eq!(machine(&mut dev).0, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_bios_toggle_after_our_on_press_is_undone() {
+        let ((mut dev, mut c), t) = (rig(), Instant::now());
+        c.press_gmode_at(&mut dev, t);
+        c.tick_at(&mut dev, &HashMap::new(), t);
+        toggle(&mut dev);
+        c.tick_at(&mut dev, &HashMap::new(), t + S);
+        c.tick_at(&mut dev, &HashMap::new(), t + 2 * S);
+        assert!(c.gmode_held);
+        assert_eq!(machine(&mut dev).0, 1);
+    }
+
+    #[test]
+    fn gmode_is_never_toggled_without_knowing_its_state() {
+        let ((mut dev, mut c), t) = (rig(), Instant::now());
+        let none = HashMap::new();
+        c.press_gmode_at(&mut dev, t);
+        c.tick_at(&mut dev, &none, t);
+        dev.mute = true;
+        c.press_gmode_at(&mut dev, t + 10 * S);
+        c.tick_at(&mut dev, &none, t + 10 * S);
+        assert_eq!(dev.sim.call(GAME_SHIFT_STATUS, GS_STATUS as u32).unwrap(), 1, "left alone for now");
+        dev.mute = false;
+        c.tick_at(&mut dev, &none, t + 11 * S);
+        assert_eq!(machine(&mut dev), (0, 0xA0, 0), "tried again once the state is known");
+        assert!(!c.holding());
+
+        dev.mute = true;
+        c.press_gmode_at(&mut dev, t + 20 * S);
+        for k in 20..30 {
+            c.tick_at(&mut dev, &none, t + k * S);
+        }
+        assert!(!c.gmode_held);
+        assert_eq!(dev.sim.call(GAME_SHIFT_STATUS, GS_STATUS as u32).unwrap(), 0);
+    }
+
+    #[derive(Clone, Default)]
+    struct MemJournal(std::rc::Rc<std::cell::RefCell<Option<Before>>>);
+
+    impl Journal for MemJournal {
+        fn read(&self) -> Option<Before> {
+            *self.0.borrow()
+        }
+        fn write(&mut self, b: Before) -> std::io::Result<()> {
+            *self.0.borrow_mut() = Some(b);
+            Ok(())
+        }
+        fn remove(&mut self) {
+            *self.0.borrow_mut() = None;
+        }
+    }
+
+    #[test]
+    fn a_crash_under_gmode_is_put_right_at_the_next_launch() {
+        let (mut dev, _) = rig();
+        let inv = discover(&mut dev).unwrap();
+        let j = MemJournal::default();
+        let none = HashMap::new();
+        let mut c = Controller::with_journal(&mut dev, &inv, Box::new(j.clone()));
+        c.activate(&mut dev, 0xA1).unwrap(); // a game's preset
+        c.press_gmode(&mut dev);
+        c.tick(&mut dev, &none);
+        assert_eq!(j.read(), Some(Before { profile: 0xA1, gmode: false }));
+        c.restore_profile(&mut dev, 0xA3); // the game closes
+        assert_eq!(j.read().unwrap().profile, 0xA3);
+        dev.control(OP_SET_BOOST, 0x32, 255).unwrap();
+        drop(c); // crash
+
+        let mut c = Controller::with_journal(&mut dev, &inv, Box::new(j.clone()));
+        assert_eq!(machine(&mut dev), (0, 0xA3, 0));
+        assert_eq!((c.gmode, c.profile, j.read()), (Some(0), Some(0xA3), None));
+        c.press_gmode(&mut dev);
+        c.tick(&mut dev, &none);
+        c.press_gmode(&mut dev);
+        c.tick(&mut dev, &none);
+        assert_eq!(j.read(), None, "gone once released");
+        c.press_gmode(&mut dev);
+        c.tick(&mut dev, &none);
+        c.shutdown(&mut dev);
+        assert_eq!((machine(&mut dev), j.read()), ((0, 0xA3, 0), None));
+    }
+
+    #[test]
+    fn the_journal_waits_for_firmware_that_does_not_answer() {
+        let (mut dev, _) = rig();
+        let inv = discover(&mut dev).unwrap();
+        let mut j = MemJournal::default();
+        j.write(Before { profile: 0xA3, gmode: false }).unwrap();
+        toggle(&mut dev);
+        dev.mute = true;
+        Controller::with_journal(&mut dev, &inv, Box::new(j.clone()));
+        assert!(j.read().is_some());
+        dev.mute = false;
+        Controller::with_journal(&mut dev, &inv, Box::new(j.clone()));
+        assert_eq!((machine(&mut dev), j.read()), ((0, 0xA3, 0), None));
+    }
+
+    #[test]
+    fn a_fan_back_on_bios_loses_its_boost() {
+        // one of two manual fans goes back to BIOS
+        let (mut dev, mut c) = rig();
+        c.tick(&mut dev, &HashMap::from([(0x32, fixed(100)), (0x33, fixed(100))]));
+        assert_eq!(machine(&mut dev).2, 255);
+        let one = HashMap::from([(0x33, fixed(100))]);
+        c.tick(&mut dev, &one);
+        assert_eq!((machine(&mut dev).2, c.fans[0].boost), (0, 0));
+        assert_eq!(dev.info(OP_GET_BOOST, 0x33).unwrap(), 255);
+        // the failsafe pushes every fan, then clears
+        dev.temp = Some(FAILSAFE_ON);
+        c.tick(&mut dev, &one);
+        assert_eq!(machine(&mut dev).2, 255);
+        dev.temp = Some(FAILSAFE_OFF);
+        c.tick(&mut dev, &one);
+        assert_eq!(machine(&mut dev).2, 0);
+    }
+
     #[test]
     fn no_gmode_means_nothing_happens() {
-        let mut dev = Rig { sim: SimBackend::new(), temp: Some(60), no_gmode: true, deaf: false };
+        let mut dev = Rig { sim: SimBackend::new(), temp: Some(60), no_gmode: true, deaf: false, mute: false };
         let inv = discover(&mut dev).unwrap();
         let mut c = Controller::new(&mut dev, &inv);
         c.press_gmode(&mut dev);

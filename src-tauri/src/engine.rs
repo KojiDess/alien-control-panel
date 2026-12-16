@@ -11,6 +11,7 @@ use crate::settings::{fan_map, FanSetting, GameProfile, LightMeta, LightingSetti
 use crate::shortcuts::{dressed, Chord, Theme};
 use crate::system::{autostart, killswitch::KillSwitch, turbo::Turbo};
 use crate::thermal::controller::{Controller, FanState, SensorState};
+use crate::thermal::journal::{FileJournal, Journal, NoJournal};
 use crate::thermal::{self, discover, profile_name, sim::SimBackend, ThermalBackend};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -43,6 +44,8 @@ pub enum Cmd {
     /// Start recording the keys for this action, or cancel (None).
     RecordShortcut(Option<String>),
     ClearShortcut(String),
+    /// The window lost the focus or went to the tray.
+    LeaveWindow,
     SaveTheme(String),
     DeleteTheme(String),
     ApplyTheme(String),
@@ -309,7 +312,8 @@ impl Engine {
                 inv.sensors.len(),
                 inv.profiles.len()
             ));
-            let ctl = Controller::new(dev.as_mut(), &inv);
+            let journal: Box<dyn Journal> = if simulated { Box::new(NoJournal) } else { Box::new(FileJournal) };
+            let ctl = Controller::with_journal(dev.as_mut(), &inv, journal);
             Thermal { dev, ctl }
         });
         let store = Store::new(simulated);
@@ -416,6 +420,12 @@ impl Engine {
                 Ok((Cmd::KeyPressed(c), _)) => {
                     // Every key on the machine comes through here: only publish on a change.
                     if self.key_pressed(c) {
+                        self.publish(&snap, &on_tick);
+                    }
+                    continue;
+                }
+                Ok((Cmd::LeaveWindow, _)) => {
+                    if self.leave_window() {
                         self.publish(&snap, &on_tick);
                     }
                     continue;
@@ -528,7 +538,7 @@ impl Engine {
                 }
                 self.save();
                 self.tick_fans();
-                activity::push("All fans set to BIOS control");
+                activity::push(self.bios_message());
             }
             Cmd::SetKillSwitch(on) => {
                 if on {
@@ -574,10 +584,15 @@ impl Engine {
                 activity::push(format!("Light setup saved for {dev}"));
             }
             Cmd::SetGameProfile(id, p) => {
-                if self.settings.games.get(&id).and_then(|g| g.lighting.as_ref()) != p.lighting.as_ref() {
+                let lighting = |e: &Self| {
+                    let a = layer(&e.settings, e.running_game.as_deref());
+                    a.over.lighting.then_some(a.light)
+                };
+                let before = lighting(self);
+                self.settings.games.insert(id, p);
+                if lighting(self) != before {
                     self.theme_over = None; // show the edit, not the theme over it
                 }
-                self.settings.games.insert(id, p);
                 self.save();
                 self.tick_fans();
                 let a = self.active();
@@ -623,13 +638,13 @@ impl Engine {
             Cmd::RecordKey(_) | Cmd::RecordShortcut(_) => self.stop_recording(),
             Cmd::SetBrightnessKey(vk) => {
                 self.stop_recording();
-                self.set_brightness_key(vk)?;
+                self.set_brightness_key(Chord { vk, ..Default::default() })?;
             }
             Cmd::ClearShortcut(action) => self.clear_shortcut(&action),
             Cmd::SaveTheme(name) => self.save_theme(&name)?,
             Cmd::DeleteTheme(name) => self.delete_theme(&name)?,
             Cmd::ApplyTheme(name) => self.apply_theme(&name)?,
-            Cmd::KeyPressed(_) | Cmd::Shutdown => unreachable!(), // the run loop takes these
+            Cmd::KeyPressed(_) | Cmd::LeaveWindow | Cmd::Shutdown => unreachable!(), // the run loop takes these
         }
         Ok(())
     }

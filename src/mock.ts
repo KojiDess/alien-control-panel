@@ -1,7 +1,7 @@
 // Browser-only stand-in for the Rust engine, so the UI can be developed and previewed
 // without Tauri or Alienware hardware. Never used inside the app.
 import type { Chord, FanSetting, FanState, LightingSetting, Snapshot, Boost } from "./types";
-import { actionFor, actionLabel, brightnessClash, chordProblem, isBrightness, isModifier, nextTheme, sameLook, selectablePresets, themeAction } from "./shortcuts";
+import { actionFor, actionLabel, brightnessProblem, cancelsRecording, chordProblem, isBrightness, isModifier, nextTheme, sameLook, selectablePresets, themeAction } from "./shortcuts";
 import { editMeta, mappedDevice, resolveDevice, saveSetup, unmappedDevice } from "./mock-lights";
 
 const now = () => Date.now();
@@ -198,9 +198,10 @@ function startRecording(action: string | null): Promise<void> {
   });
 }
 /** Returns why it was refused, if it was */
-function setBrightnessKey(vk: number): string | null {
-  const clash = brightnessClash(s.settings, vk);
-  if (clash) return `${chordKeys(s.settings.shortcuts[clash]).join("+")} is already used by ${label(clash)}`;
+function setBrightnessKey(c: Chord): string | null {
+  const problem = brightnessProblem(s.settings, c, chordKeys(c).join("+"), label);
+  if (problem) return problem;
+  const { vk } = c;
   s.settings.brightness_key = vk;
   s.brightness_key_name = keyName(vk);
   log(`Brightness key set to ${keyName(vk)}`);
@@ -209,7 +210,7 @@ function setBrightnessKey(vk: number): string | null {
 function recordKeys(c: Chord) {
   const action = s.recording_shortcut;
   const name = chordKeys(c).join("+");
-  const problem = action == null ? setBrightnessKey(c.vk) : chordProblem(s.settings, action, c, name, label);
+  const problem = action == null ? setBrightnessKey(c) : chordProblem(s.settings, action, c, name, label);
   if (action != null && !problem) {
     s.settings.shortcuts[action] = c;
     s.shortcut_keys[action] = chordKeys(c);
@@ -326,7 +327,11 @@ export const mock = {
         break;
       case "restore_bios":
         for (const k of Object.keys(s.settings.desktop.fans)) s.settings.desktop.fans[k].mode = "bios";
-        log("All fans set to BIOS control");
+        log(s.gmode_held
+          ? "All fans set to BIOS control, but G-Mode runs them until its shortcut is pressed again"
+          : layer().over.fans
+            ? `All fans set to BIOS control for Desktop, but ${s.games.find((g) => g.id === s.running_game)?.name ?? "the running game"} sets them until it closes`
+            : "All fans set to BIOS control");
         break;
       case "set_kill_switch":
         s.kill.active = a.on;
@@ -369,9 +374,10 @@ export const mock = {
         log(`Light setup saved for ${a.device}`);
         break;
       case "set_game_profile": {
-        const [was, is] = [s.settings.games[a.id]?.lighting, a.profile.lighting];
-        if (was && is ? !sameLook(was, is) || was.brightness !== is.brightness : was || is) endThemeOver();
+        const was = shownLighting();
         s.settings.games[a.id] = a.profile;
+        const is = shownLighting();
+        if ((was.key === "desktop") !== (is.key === "desktop") || !sameLook(was.l, is.l) || was.l.brightness !== is.l.brightness) endThemeOver();
         break;
       }
       case "add_game": {
@@ -436,7 +442,7 @@ export const mock = {
         break;
       case "set_brightness_key": {
         stopRecording();
-        const problem = setBrightnessKey(a.vk);
+        const problem = setBrightnessKey({ vk: a.vk, ctrl: false, alt: false, shift: false, win: false });
         if (problem) throw problem;
         break;
       }
@@ -456,7 +462,7 @@ export const mock = {
     const c: Chord = { vk, ctrl: false, alt: false, shift: false, win: false, ...mods };
     if (isModifier(vk)) return;
     if (recorder) {
-      if (vk === 0x1b) { log(`Recording cancelled, ${unchanged()}`); stopRecording(); }
+      if (cancelsRecording(c)) { log(`Recording cancelled, ${unchanged()}`); stopRecording(); }
       else recordKeys(c);
     } else if (isBrightness(s.settings, c)) {
       setBrightness((b) => [50, 100].find((x) => x > b) ?? 0);
@@ -465,6 +471,13 @@ export const mock = {
       if (!id) return;
       try { runAction(id); } catch (e) { log(`Shortcut did nothing. ${e}`); }
     }
+    emit();
+  },
+  /** Dev helper: pretend the window lost the focus or went to the tray. */
+  leave() {
+    if (!recorder) return;
+    log(`Recording cancelled, ${unchanged()}`);
+    stopRecording();
     emit();
   },
   /** Dev helper: pretend a game started. */

@@ -1,7 +1,7 @@
 // Shortcut actions and themes. The rules are the ones in src-tauri/src/shortcuts.rs; the
 // browser mock uses them in place of the engine.
 import type { Chord, LightingSetting, Settings, Snapshot, Theme } from "./types";
-import { DEFAULT_BRIGHTNESS_KEY } from "./types";
+import { DEFAULT_BRIGHTNESS_KEY } from "./types.ts";
 
 const FIXED: Record<string, string> = {
   gmode: "G-Mode",
@@ -44,21 +44,41 @@ const typesText = (vk: number) =>
     [0x90, 0x90], [0xba, 0xc2], [0xdb, 0xdf], [0xe2, 0xe2], [0xe5, 0xe5], [0xe7, 0xe7],
   ]);
 
+/** Keys Windows or nearly every program already acts on */
+function reserved(c: Chord) {
+  const ctrlOnly = c.ctrl && !c.alt && !c.shift && !c.win;
+  const altOnly = c.alt && !c.ctrl && !c.win;
+  if (c.vk === 0x09) return c.alt || c.win;
+  if (c.vk === 0x1b) return altOnly || (c.ctrl && !c.alt && !c.win);
+  if (c.vk === 0x73 || within(c.vk, [[0x60, 0x6f]])) return altOnly;
+  if (c.vk === 0x44 || c.vk === 0x4c) return c.win && !c.ctrl && !c.alt && !c.shift;
+  return ctrlOnly && "ACSVXYZ".includes(String.fromCharCode(c.vk));
+}
+const reservedText = (name: string) => `${name} already does something in Windows or most programs, pick another`;
+
+/** Esc by itself ends a recording */
+export const cancelsRecording = (c: Chord) => c.vk === 0x1b && !guarded(c);
+
 export const isBrightness = (s: Settings, c: Chord) => c.vk === s.brightness_key && (c.vk === DEFAULT_BRIGHTNESS_KEY || !guarded(c));
 
 export const actionFor = (s: Settings, c: Chord) => Object.keys(s.shortcuts).find((id) => sameChord(s.shortcuts[id], c));
 
 /** Why `c` can't run `action`, or null when it can */
 export function chordProblem(s: Settings, action: string, c: Chord, name: string, label: (id: string) => string): string | null {
+  if (reserved(c)) return reservedText(name);
   if (typesText(c.vk) && !guarded(c)) return "Hold Ctrl, Alt or Win with that key, or it would fire while you type";
   if (isBrightness(s, c)) return `${name} is already the brightness key`;
   const other = Object.keys(s.shortcuts).find((id) => id !== action && sameChord(s.shortcuts[id], c));
   return other ? `${name} is already used by ${label(other)}` : null;
 }
 
-/** Action whose shortcut already uses `vk` as the brightness key would */
-export const brightnessClash = (s: Settings, vk: number) =>
-  Object.keys(s.shortcuts).find((id) => s.shortcuts[id].vk === vk && (vk === DEFAULT_BRIGHTNESS_KEY || !guarded(s.shortcuts[id])));
+/** Why `c` can't be the brightness key, or null when it can. It is stored without its modifiers */
+export function brightnessProblem(s: Settings, c: Chord, name: string, label: (id: string) => string): string | null {
+  if (reserved(c)) return reservedText(name);
+  if (typesText(c.vk) || c.vk === 0x1b) return "That key would change the lights while you type, pick a function key or a special key";
+  const other = Object.keys(s.shortcuts).find((id) => s.shortcuts[id].vk === c.vk && (c.vk === DEFAULT_BRIGHTNESS_KEY || !guarded(s.shortcuts[id])));
+  return other ? `${name} is already used by ${label(other)}` : null;
+}
 
 /** The theme after the one on show: the last one picked if it still shows, else the first that matches */
 export function nextTheme(themes: Theme[], shown: LightingSetting, last: string | null): Theme | undefined {

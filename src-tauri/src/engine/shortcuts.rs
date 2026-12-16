@@ -40,6 +40,27 @@ impl Engine {
         }
     }
 
+    /// The window lost the focus or went to the tray: the next keys are meant for something
+    /// else. Returns true if a recording ended.
+    pub(super) fn leave_window(&mut self) -> bool {
+        let Some(r) = &self.recording else { return false };
+        activity::push(format!("Recording cancelled, {}", r.unchanged()));
+        self.stop_recording();
+        true
+    }
+
+    /// What "All fans to BIOS" did, for the activity log.
+    pub(super) fn bios_message(&self) -> String {
+        if self.thermal.as_ref().is_some_and(|t| t.ctl.gmode_held) {
+            return "All fans set to BIOS control, but G-Mode runs them until its shortcut is pressed again".into();
+        }
+        if self.active().over.fans {
+            let name = self.games.iter().find(|g| Some(&g.id) == self.running_game.as_ref()).map_or("the running game", |g| &g.name);
+            return format!("All fans set to BIOS control for Desktop, but {name} sets them until it closes");
+        }
+        "All fans set to BIOS control".into()
+    }
+
     /// Called every second.
     pub(super) fn expire_recording(&mut self) {
         let Some(r) = self.recording.as_ref().filter(|r| !recording_live(Some(r.since), Instant::now())) else { return };
@@ -62,7 +83,7 @@ impl Engine {
             KeyAction::Record => {
                 let Some(r) = self.recording.take() else { return false };
                 let result = match r.target {
-                    None => self.set_brightness_key(c.vk),
+                    None => self.set_brightness_key(c),
                     Some(a) => self.set_shortcut(a, c),
                 };
                 let _ = r.reply.send(result);
@@ -73,11 +94,11 @@ impl Engine {
         true
     }
 
-    pub(super) fn set_brightness_key(&mut self, vk: u16) -> Result<(), String> {
-        shortcuts::check_brightness_key(&self.settings, vk)?;
-        self.settings.brightness_key = vk;
+    pub(super) fn set_brightness_key(&mut self, c: Chord) -> Result<(), String> {
+        shortcuts::check_brightness_key(&self.settings, &c)?;
+        self.settings.brightness_key = c.vk;
         self.save();
-        activity::push(format!("Brightness key set to {}", crate::system::hotkey::key_name(vk)));
+        activity::push(format!("Brightness key set to {}", crate::system::hotkey::key_name(c.vk)));
         Ok(())
     }
 
@@ -427,6 +448,55 @@ mod tests {
         assert!(e.theme_over.is_some());
         e.handle(Cmd::SetGameProfile(GAME.into(), GameProfile { lighting: Some(look("#444444", 80)), ..game })).unwrap();
         assert_eq!(e.active().light, look("#444444", 80));
+    }
+
+    #[test]
+    fn editing_another_game_keeps_a_temporary_theme() {
+        let mut e = bench();
+        e.save_theme("Night").unwrap();
+        let lit = |c| GameProfile { enabled: true, lighting: Some(look(c, 80)), ..Default::default() };
+        e.settings.games.insert(GAME.into(), lit("#333333"));
+        e.running_game = Some(GAME.into());
+        e.apply_theme("Night").unwrap();
+        e.handle(Cmd::SetGameProfile("steam:2".into(), lit("#444444"))).unwrap();
+        e.handle(Cmd::SetGameProfile(ALL_GAMES.into(), lit("#555555"))).unwrap();
+        assert_eq!(e.active().light, look("#111111", 80), "the running game's own lighting hides both");
+    }
+
+    #[test]
+    fn leaving_the_window_ends_recording() {
+        for target in [None, Some("gmode".to_string())] {
+            let mut e = bench();
+            assert!(!e.leave_window(), "nothing to publish");
+            let (tx, rx) = channel();
+            e.start_recording(target, tx);
+            assert!(e.leave_window());
+            assert_eq!(rx.try_recv().unwrap(), Ok(()));
+            assert!(!e.key_pressed(key(0x78)));
+            assert!(e.settings.shortcuts.is_empty() && e.settings.brightness_key == FN_F7);
+        }
+    }
+
+    #[test]
+    fn a_typing_key_never_becomes_the_brightness_key() {
+        let mut e = bench();
+        let (tx, rx) = channel();
+        e.start_recording(None, tx);
+        e.key_pressed(ctrl_alt(0x51));
+        assert!(rx.try_recv().unwrap().unwrap_err().contains("type"));
+        assert_eq!(e.settings.brightness_key, FN_F7);
+    }
+
+    #[test]
+    fn fans_to_bios_says_what_still_runs_them() {
+        let manual = FanSetting { mode: FanMode::Fixed, target: 80, ..Default::default() };
+        let mut e = bench();
+        assert_eq!(e.bios_message(), "All fans set to BIOS control");
+        e.settings.games.insert(GAME.into(), GameProfile { enabled: true, fans: Some([("50".to_string(), manual)].into()), ..Default::default() });
+        e.running_game = Some(GAME.into());
+        assert!(e.bios_message().contains("until it closes"), "{}", e.bios_message());
+        e.run_action(Action::GMode);
+        assert!(e.bios_message().contains("G-Mode"), "{}", e.bios_message());
     }
 
     #[test]
