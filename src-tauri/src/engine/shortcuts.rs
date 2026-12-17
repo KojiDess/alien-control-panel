@@ -281,6 +281,7 @@ mod tests {
             theme_over: None,
             theme_last: None,
             saver: false,
+            own_preset_until: None,
             started: Instant::now(),
         };
         e.settings.desktop.lighting = look("#111111", 60);
@@ -552,6 +553,62 @@ mod tests {
         assert!(e.thermal.as_ref().unwrap().ctl.in_control());
         e.shutdown();
         assert_eq!(machine(&mut e), (0, 0xA0));
+    }
+
+    /// Something other than us (AWCC, the BIOS) changes the preset.
+    fn outside(e: &mut Engine, p: u8) {
+        e.thermal.as_mut().unwrap().dev.control(crate::thermal::OP_ACTIVATE_PROFILE, p, 0).unwrap();
+        second(e);
+    }
+
+    #[test]
+    fn the_chosen_preset_is_set_again_at_start() {
+        let mut e = bench();
+        e.settings.desktop.preset = Some(0xA3);
+        outside(&mut e, 0);
+        e.start_own_preset();
+        assert_eq!(machine(&mut e).1, 0xA3);
+        // AWCC's agents may still act while they are being stopped
+        outside(&mut e, 0);
+        e.keep_own_preset(Instant::now() + Duration::from_secs(3));
+        assert_eq!(machine(&mut e).1, 0xA3);
+        outside(&mut e, 0xA1);
+        e.keep_own_preset(Instant::now() + START_WINDOW);
+        assert_eq!(machine(&mut e).1, 0xA1, "later changes from outside are left alone");
+    }
+
+    #[test]
+    fn a_preset_is_remembered_only_when_the_user_picks_it() {
+        let mut e = bench();
+        assert_eq!(e.settings.desktop.preset, None);
+        e.start_own_preset();
+        assert_eq!(machine(&mut e).1, 0xA0, "nothing picked yet: leave the machine's preset");
+        e.run_action(Action::Preset(0xA2));
+        assert_eq!(e.settings.desktop.preset, Some(0xA2));
+        e.settings.games.insert(GAME.into(), GameProfile { enabled: true, thermal: Some(0xA1), ..Default::default() });
+        e.running_game = Some(GAME.into());
+        second(&mut e);
+        assert_eq!(e.settings.desktop.preset, Some(0xA2), "a game's preset isn't the user's choice");
+        e.handle(Cmd::SetThermalProfile(0xA4)).unwrap();
+        assert_eq!(e.settings.desktop.preset, Some(0xA2), "nor is a change that only lasts for the game");
+        e.running_game = None;
+        second(&mut e);
+        assert_eq!(machine(&mut e).1, 0xA2);
+    }
+
+    #[test]
+    fn manual_fans_at_start_give_back_the_chosen_preset() {
+        let mut e = bench();
+        e.settings.desktop.preset = Some(0xA3);
+        e.settings.desktop.fans.insert("50".into(), FanSetting { mode: FanMode::Fixed, target: 80, ..Default::default() });
+        e.thermal.as_mut().unwrap().dev.control(crate::thermal::OP_ACTIVATE_PROFILE, 0, 0).unwrap(); // left by a crash
+        e.start_own_preset();
+        second(&mut e);
+        assert_eq!(machine(&mut e).1, 0, "manual fans hold Custom");
+        e.keep_own_preset(Instant::now());
+        assert_eq!(machine(&mut e).1, 0);
+        e.run_action(Action::FansBios);
+        assert_eq!(machine(&mut e).1, 0xA3);
     }
 
     #[test]

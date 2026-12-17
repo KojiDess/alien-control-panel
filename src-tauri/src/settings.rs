@@ -106,6 +106,8 @@ pub struct Profile {
     pub fans: BTreeMap<String, FanSetting>,
     pub lighting: LightingSetting,
     pub turbo_off: bool,
+    /// Thermal preset the user picked; None until they pick one here.
+    pub preset: Option<u8>,
 }
 
 /// Processor boost mode while a profile is active.

@@ -62,6 +62,7 @@ const s: Snapshot = {
         },
       },
       turbo_off: false,
+      preset: null,
     },
     games: {
       "steam:1091500": { enabled: true, thermal: null, fans: { "50": { mode: "fixed", target: 80, curve: [], sensor: null } }, lighting: { brightness: 100, effect: { kind: "breathing", speed: "medium", color2: null }, colors: { [`${LIGHTS.key}/4`]: "#f2e14c", [`${LIGHTS.key}/5`]: "#f2e14c", [`${LIGHTS.key}/6`]: "#f2e14c", [`${LIGHTS.key}/7`]: "#f2e14c" } }, turbo: null },

@@ -130,6 +130,9 @@ pub fn recording_live(started: Option<Instant>, now: Instant) -> bool {
     started.is_some_and(|t| now.saturating_duration_since(t) < RECORD_WINDOW)
 }
 
+/// How long after launch the user's preset is defended against AWCC's last actions.
+const START_WINDOW: Duration = Duration::from_secs(10);
+
 /// Brightest the lights get on battery saver.
 const SAVER_BRIGHTNESS: u8 = 50;
 
@@ -294,6 +297,8 @@ struct Engine {
     theme_last: Option<String>,
     /// Battery saver is on and followed.
     saver: bool,
+    /// Until then, put the user's preset back if something changes it: AWCC is being stopped.
+    own_preset_until: Option<Instant>,
     /// Clock for lighting effects.
     started: Instant,
 }
@@ -379,6 +384,7 @@ impl Engine {
             theme_over: None,
             theme_last: None,
             saver: false,
+            own_preset_until: None,
             started: Instant::now(),
         }
     }
@@ -401,6 +407,33 @@ impl Engine {
         if on != self.saver {
             self.saver = on;
             activity::push(if on { "Battery saver is on: Turbo off, Quiet preset, steady and dimmer lights" } else { "Battery saver is off: back to your settings" });
+        }
+    }
+
+    /// AWCC sets its own preset whenever it runs, as it does while Alien Panel is closed or
+    /// updating: start from the one the user picked, not from whatever is active.
+    fn start_own_preset(&mut self) {
+        let now = Instant::now();
+        self.own_preset_until = Some(now + START_WINDOW);
+        self.keep_own_preset(now);
+    }
+
+    fn keep_own_preset(&mut self, now: Instant) {
+        if self.own_preset_until.is_none_or(|t| now >= t) {
+            self.own_preset_until = None;
+            return;
+        }
+        let set_aside = self.active().over.preset.is_some(); // a game or battery saver decides
+        let (Some(p), Some(t)) = (self.settings.desktop.preset, self.thermal.as_mut()) else { return };
+        if set_aside || t.ctl.holding() || t.ctl.profile == Some(p) || !t.ctl.profiles.contains(&p) {
+            return;
+        }
+        match t.ctl.activate(t.dev.as_mut(), p) {
+            Ok(()) => activity::push(format!("Thermal preset set to {}, as you left it", profile_name(p))),
+            Err(e) => {
+                self.own_preset_until = None;
+                activity::push(format!("Couldn't set the {} preset again: {e}", profile_name(p)));
+            }
         }
     }
 
@@ -443,6 +476,7 @@ impl Engine {
         if self.settings.kill_awcc {
             self.kill.enable(&mut self.sys);
         }
+        self.start_own_preset();
         let mut next = Instant::now();
         let mut slow = Instant::now();
         let mut next_frame = Instant::now();
@@ -521,6 +555,7 @@ impl Engine {
             if let Some(t) = self.thermal.as_mut() {
                 t.ctl.tick(t.dev.as_mut(), &a.fans);
             }
+            self.keep_own_preset(Instant::now());
             self.apply_preset(a.over.preset, Self::preset_owner(&a));
             self.show(&a.light);
             self.turbo.set(a.boost);
@@ -574,9 +609,13 @@ impl Engine {
                 self.tick_fans();
             }
             Cmd::SetThermalProfile(p) => {
-                let fans = self.active().fans;
+                let a = self.active();
                 let t = self.thermal.as_mut().ok_or("No thermal interface")?;
-                t.ctl.set_profile(t.dev.as_mut(), p, &fans).map_err(|e| e.to_string())?;
+                t.ctl.set_profile(t.dev.as_mut(), p, &a.fans).map_err(|e| e.to_string())?;
+                if a.over.preset.is_none() {
+                    self.settings.desktop.preset = Some(p); // else it only lasts for the game
+                    self.save();
+                }
             }
             Cmd::RestoreBios => {
                 for s in self.settings.desktop.fans.values_mut() {

@@ -46,6 +46,8 @@ export interface Profile {
   fans: Record<string, FanSetting>;
   lighting: LightingSetting;
   turbo_off: boolean;
+  /** Thermal preset the user picked, set again at every start */
+  preset: number | null;
 }
 
 export type Boost = "normal" | "off" | "aggressive";
