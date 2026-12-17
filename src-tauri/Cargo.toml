@@ -1,6 +1,6 @@
 [package]
 name = "alien-control-panel"
-version = "0.1.4"
+version = "0.1.5"
 description = "Open-source fan, lighting and game-profile control center for Alienware laptops"
 authors = ["Alien Control Panel contributors"]
 license = "MIT"
